@@ -865,7 +865,38 @@ button.pi-today-item + button.pi-today-item {
   opacity: 1;
 }
 .pi-phone-view .pi-phone-stream {
+  white-space: normal;
+}
+.pi-phone-view .pi-stream-tail[hidden] {
+  display: none;
+}
+.pi-phone-view .pi-stream-blocks:has(+ .pi-stream-tail:not([hidden])) > p:last-child {
+  margin-bottom: 8px;
+}
+.pi-phone-view .pi-stream-blocks > .pi-stream-enhanced {
+  margin-bottom: 8px;
+}
+.pi-phone-view .pi-stream-blocks > .pi-stream-enhanced:last-child {
+  margin-bottom: 0;
+}
+.pi-phone-view .pi-stream-blocks:has(+ .pi-stream-tail:not([hidden])) > .pi-stream-enhanced:last-child {
+  margin-bottom: 8px;
+}
+.pi-phone-view .pi-stream-blocks > .pi-stream-enhanced > :first-child {
+  margin-top: 0;
+}
+.pi-phone-view .pi-stream-blocks > .pi-stream-enhanced > :last-child {
+  margin-bottom: 0;
+}
+.pi-phone-view .pi-stream-math-live {
+  font-family: var(--font-monospace);
+  font-size: 0.9em;
   white-space: pre-wrap;
+  overflow-x: auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  margin: 0 0 8px;
 }
 .pi-phone-view .pi-composer-dock {
   position: relative;

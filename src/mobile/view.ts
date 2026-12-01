@@ -23,6 +23,7 @@ import { PhoneAvatars } from "./avatar-sync.ts";
 import { remoteId } from "../shared/mobile-wire.ts";
 import { latestByAgent, toolSteps } from "../shared/conversation-ui.ts";
 import { MarkdownCache } from "../plugin/markdown-cache.ts";
+import { StreamingMarkdownRenderer } from "../plugin/chat/stream-markdown.ts";
 import { ConversationCache, sameConversationData } from "./conversation-cache.ts";
 import { DelegationFlow } from "../plugin/delegation-flow.ts";
 import { readPhoneFile } from "./local-file.ts";
@@ -123,7 +124,10 @@ export class MobileChatView extends ItemView {
   private pendingSendRow?: HTMLElement;
   private streamTimer?: ReturnType<typeof setTimeout>;
   private streams = new Map<string, { text: string; seq: number; finished?: boolean }>();
-  private streamNodes = new Map<string, Text>();
+  private streamNodes = new Map<
+    string,
+    { row: HTMLElement; renderer: StreamingMarkdownRenderer; component?: Component; shown: string }
+  >();
   private pendingSends = new Map<string, PendingSend>();
   private delegationViews = new Map<string, DelegationFlow>();
   private activityViews = new Map<string, WorkActivity>();
@@ -374,6 +378,7 @@ export class MobileChatView extends ItemView {
     this.homeSlash?.close();
     this.closeSettings();
     this.markdownCache.clear();
+    this.clearStreamNodes();
     this.generation++;
     this.homeRevision++;
     this.prefetchRevision++;
@@ -1062,10 +1067,10 @@ export class MobileChatView extends ItemView {
       if (group) group.push(event);
       else eventGroups.set(index, [event]);
     }
-    const shownStream = this.streamNodes.get(c.id)?.data;
+    const shownStream = this.streamNodes.get(c.id)?.shown;
+    this.clearStreamNodes();
     this.timeline.empty();
     this.pendingSendRow = undefined;
-    this.streamNodes.clear();
     if (c.parent)
       this.timeline
         .createEl("button", { cls: "pi-text-button", text: "← 返回总管对话" })
@@ -1181,8 +1186,8 @@ export class MobileChatView extends ItemView {
     this.renderPendingSend();
     if (c.status === "running" || this.streams.get(c.id)?.text) {
       const stream = this.streams.get(c.id)?.text;
-      const node = this.ensureStreamNode(c.id, stream?.startsWith(shownStream ?? "") ? shownStream : undefined);
-      if (stream && !node.data.trim()) this.flushStreams();
+      const entry = this.ensureStreamNode(c.id, stream?.startsWith(shownStream ?? "") ? shownStream : undefined);
+      if (stream && !entry.shown.trim()) this.flushStreams();
       if (stream) this.scheduleStream();
     }
     this.timeline.createDiv({
@@ -1415,6 +1420,16 @@ export class MobileChatView extends ItemView {
     const label = live ? "正在" + toolLabel(live.name) + "…" : this.streams.get(c.id)?.text ? "正在回复…" : "正在处理…";
     if (this.responseText.textContent !== label) this.responseText.setText(label);
   }
+  private clearStreamNodes() {
+    for (const entry of this.streamNodes.values()) {
+      entry.renderer.dispose();
+      if (entry.component) {
+        this.removeChild(entry.component);
+        entry.component = undefined;
+      }
+    }
+    this.streamNodes.clear();
+  }
   private scheduleStream() {
     if (this.streamTimer || this.closed || this.homeMode || this.settings) return;
     this.streamTimer = setTimeout(() => {
@@ -1426,15 +1441,14 @@ export class MobileChatView extends ItemView {
     if (this.homeMode || this.settings) return false;
     const follow = this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
     let pending = false, changed = false;
-    for (const [id, node] of this.streamNodes) {
+    for (const [id, entry] of this.streamNodes) {
       const text = this.streams.get(id)?.text ?? "";
-      if (!node.isConnected) continue;
-      const frame = streamFrame(text, node.data);
-      if (frame.value !== node.data) {
-        const row = node.parentElement?.parentElement;
-        if (row) row.hidden = !frame.value;
-        if (frame.value.startsWith(node.data)) node.appendData(frame.value.slice(node.length));
-        else node.data = frame.value;
+      if (!entry.renderer.isConnected) continue;
+      const frame = streamFrame(text, entry.shown);
+      if (frame.value !== entry.shown) {
+        entry.shown = frame.value;
+        entry.row.hidden = !frame.value;
+        entry.renderer.update(frame.value);
         changed = true;
       }
       pending ||= frame.pending;
@@ -1448,15 +1462,55 @@ export class MobileChatView extends ItemView {
   }
   private ensureStreamNode(id: string, text = "") {
     const existing = this.streamNodes.get(id);
-    if (existing?.isConnected) return existing;
+    if (existing?.renderer.isConnected) {
+      if (text && text !== existing.shown) {
+        existing.shown = text;
+        existing.row.hidden = false;
+        existing.renderer.update(text);
+      }
+      return existing;
+    }
+    if (existing) {
+      existing.renderer.dispose();
+      if (existing.component) {
+        this.removeChild(existing.component);
+        existing.component = undefined;
+      }
+    }
     const row = this.timeline.createDiv({ cls: "pi-message pi-message-assistant" });
     row.hidden = !text;
     this.timeline.querySelector(".pi-phone-result-status")?.before(row);
-    const bubble = row.createDiv({ cls: "pi-message-bubble pi-phone-stream" });
-    const node = this.timeline.ownerDocument.createTextNode(text);
-    bubble.appendChild(node);
-    this.streamNodes.set(id, node);
-    return node;
+    const bubble = row.createDiv({
+      cls: "pi-message-bubble markdown-rendered pi-phone-stream",
+    });
+    const entry: {
+      row: HTMLElement;
+      renderer: StreamingMarkdownRenderer;
+      component?: Component;
+      shown: string;
+    } = {
+      row,
+      renderer: undefined as unknown as StreamingMarkdownRenderer,
+      shown: text,
+    };
+    const disposeComponent = () => {
+      if (!entry.component) return;
+      this.removeChild(entry.component);
+      entry.component = undefined;
+    };
+    entry.renderer = new StreamingMarkdownRenderer(bubble, {
+      transform: safeMarkdown,
+      enhanceBlock: async (md, target) => {
+        if (!entry.component) {
+          entry.component = this.addChild(new Component());
+        }
+        await MarkdownRenderer.render(this.app, md, target, "", entry.component);
+      },
+      onReset: disposeComponent,
+    });
+    if (text) entry.renderer.update(text);
+    this.streamNodes.set(id, entry);
+    return entry;
   }
   private confirmedPendingSend(c: Conversation, pending: PendingSend) {
     const { operation, after } = pending;
@@ -1485,7 +1539,7 @@ export class MobileChatView extends ItemView {
     const row = this.timeline.createDiv({ cls: "pi-message pi-message-user" });
     this.pendingSendRow = row;
     row.createDiv({ cls: "pi-message-bubble markdown-rendered", text: pending.operation.text });
-    const streamRow = this.streamNodes.get(c.id)?.parentElement?.parentElement;
+    const streamRow = this.streamNodes.get(c.id)?.row;
     const status = this.timeline.querySelector(".pi-phone-result-status");
     (streamRow ?? status)?.before(row);
     if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;

@@ -6,6 +6,7 @@ import {
   type DelegationRecord,
 } from "../shared/types.ts";
 import { toolLabel } from "./ui-elements.ts";
+import { StreamingMarkdownRenderer } from "./chat/stream-markdown.ts";
 
 export type CollaborationPage = Conversation & {
   messageOffset?: number;
@@ -52,7 +53,9 @@ export class DelegationFlow {
   private incoming: HTMLElement;
   private reply: HTMLElement;
   private count: HTMLElement;
-  private streamNode?: Text;
+  private streamRenderer?: StreamingMarkdownRenderer;
+  private streamComponent?: Component;
+  private streamText = "";
   private life: Component;
   private modal?: DelegationChatModal;
   private disposed = false;
@@ -100,6 +103,7 @@ export class DelegationFlow {
     });
     this.life.register(() => {
       this.disposed = true;
+      this.disposeStreamRenderer();
       this.modal?.close(true);
     });
     this.update(record);
@@ -159,18 +163,49 @@ export class DelegationFlow {
     const problem = active(record) ? "" : record.error || stateText(record);
     this.problem.hidden = !problem;
     this.problem.setText(problem);
-    this.incoming.hidden = !this.streamNode?.length;
+    this.incoming.hidden = !this.streamText;
+  }
+  private disposeStreamRenderer() {
+    this.streamRenderer?.dispose();
+    this.streamRenderer = undefined;
+    if (this.streamComponent) {
+      this.life.removeChild(this.streamComponent);
+      this.streamComponent = undefined;
+    }
   }
   stream(text: string) {
     if (!active(this.record) || this.disposed) return;
-    if (this.streamNode?.isConnected ? this.streamNode.data === text : !text) return;
-    this.incoming.hidden = !text;
-    if (!this.streamNode?.isConnected) {
+    if (this.streamRenderer?.isConnected ? this.streamText === text : !text) return;
+    if (!text) {
+      this.disposeStreamRenderer();
       this.reply.empty();
-      this.streamNode = this.reply.ownerDocument.createTextNode("");
-      this.reply.appendChild(this.streamNode);
+      this.streamText = "";
+      this.incoming.hidden = true;
+      return;
     }
-    this.streamNode.data = text;
+    this.streamText = text;
+    this.incoming.hidden = false;
+    if (!this.streamRenderer?.isConnected) {
+      this.disposeStreamRenderer();
+      const sender = this.services
+        .agents()
+        .find((a) => a.id === this.otherAgent(this.record));
+      this.streamRenderer = new StreamingMarkdownRenderer(this.reply, {
+        enhanceBlock: (md, target) => {
+          if (!this.streamComponent) {
+            this.streamComponent = this.life.addChild(new Component());
+          }
+          return this.services.render(md, target, this.streamComponent, sender);
+        },
+        onReset: () => {
+          if (this.streamComponent) {
+            this.life.removeChild(this.streamComponent);
+            this.streamComponent = undefined;
+          }
+        },
+      });
+    }
+    this.streamRenderer.update(text);
   }
   closeDetail(immediate = false) { if (!this.modal?.connected) return false; this.modal.close(immediate); return true; }
   dispose() {
@@ -205,7 +240,9 @@ export class DelegationChatModal {
   private pending?: Promise<void>;
   private refreshAgain = false;
   private olderLoading = false;
-  private stream?: Text;
+  private streamRow?: HTMLElement;
+  private streamRenderer?: StreamingMarkdownRenderer;
+  private streamComponent?: Component;
   private streamText = "";
   private rendering?: Component;
   constructor(
@@ -470,14 +507,26 @@ export class DelegationChatModal {
       this.olderLoading = false;
     }
   }
+  private disposeStreamRenderer(removeRow = false) {
+    this.streamRenderer?.dispose();
+    this.streamRenderer = undefined;
+    if (this.streamComponent) {
+      this.life.removeChild(this.streamComponent);
+      this.streamComponent = undefined;
+    }
+    if (removeRow) {
+      this.streamRow?.remove();
+    }
+    this.streamRow = undefined;
+  }
   private async render(follow = true) {
     const revision = ++this.revision;
     const bottom =
       this.body.scrollHeight - this.body.scrollTop - this.body.clientHeight <
       80;
     const top = this.body.scrollTop;
+    this.disposeStreamRenderer();
     this.body.empty();
-    this.stream = undefined;
     const rendering = this.life.addChild(new Component());
     if (this.rendering) this.life.removeChild(this.rendering);
     this.rendering = rendering;
@@ -553,7 +602,8 @@ export class DelegationChatModal {
       this.body.scrollHeight - this.body.scrollTop - this.body.clientHeight <
       80;
     this.streamText += delta;
-    if (!this.stream?.isConnected) {
+    if (!this.streamRenderer?.isConnected) {
+      this.disposeStreamRenderer(true);
       const row = this.body.createDiv({ cls: "pi-collaboration-message" });
       const sender = this.services
         .agents()
@@ -564,17 +614,33 @@ export class DelegationChatModal {
       });
       const line = row.createDiv({ cls: "pi-collaboration-message-line" });
       if (sender) this.services.avatar(line, sender);
-      const bubble = line.createDiv({ cls: "pi-collaboration-bubble" });
-      this.stream = bubble.ownerDocument.createTextNode("");
-      bubble.appendChild(this.stream);
+      const bubble = line.createDiv({
+        cls: "pi-collaboration-bubble markdown-rendered",
+      });
+      this.streamRow = row;
+      this.streamRenderer = new StreamingMarkdownRenderer(bubble, {
+        enhanceBlock: (md, target) => {
+          if (!this.streamComponent) {
+            this.streamComponent = this.life.addChild(new Component());
+          }
+          return this.services.render(md, target, this.streamComponent, sender);
+        },
+        onReset: () => {
+          if (this.streamComponent) {
+            this.life.removeChild(this.streamComponent);
+            this.streamComponent = undefined;
+          }
+        },
+      });
     }
-    this.stream.data = this.streamText;
+    this.streamRenderer.update(this.streamText);
     if (follow) this.body.scrollTop = this.body.scrollHeight;
   }
   onClose() {
     if (this.finalized) return;
     this.finalized = true;
     this.closed = true;
+    this.disposeStreamRenderer();
     this.stopMorph();
     for (const [child, wasInert] of this.inertSiblings)
       if (!wasInert) child.removeAttribute("inert");
