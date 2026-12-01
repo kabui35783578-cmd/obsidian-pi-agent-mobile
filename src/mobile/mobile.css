@@ -1039,6 +1039,13 @@ button.pi-today-item + button.pi-today-item {
   font-size: 13px;
   color: var(--pi-secondary);
 }
+.pi-phone-view .pi-working-checklist {
+  margin-top: 8px;
+  color: var(--pi-secondary);
+}
+.pi-phone-view .pi-working-checklist-item.is-in_progress .pi-working-checklist-text {
+  color: var(--pi-ink);
+}
 .pi-phone-home-list:has(> .pi-phone-welcome) { padding: 0; }
 .pi-phone-welcome {
   display: flex;

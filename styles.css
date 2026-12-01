@@ -2429,6 +2429,8 @@ button.pi-collaboration-folded {
   max-width: 100%;
 }
 button.pi-collaboration-name { padding: 0; }
+.pi-collaboration-folded-peer { display: inline-flex; align-items: center; gap: 7px; }
+.pi-collaboration-folded-peer[hidden] { display: none !important; }
 button.pi-collaboration-folded:hover,
 button.pi-collaboration-name:hover { color: var(--text-normal); }
 .pi-collaboration-folded:focus-visible,
@@ -2538,6 +2540,7 @@ button.pi-collaboration-name:hover { color: var(--text-normal); }
 .pi-collaboration-pair .pi-agent-avatar { width: 28px; height: 28px; flex: 0 0 28px; }
 .pi-collaboration-direction { color: var(--text-faint); display: flex; }
 .pi-collaboration-direction svg { width: 16px; height: 16px; }
+.pi-collaboration-role-label { font-weight: 500; color: var(--text-muted); }
 .pi-collaboration-transcript {
   flex: 1 1 auto;
   min-height: 0;
@@ -2558,6 +2561,8 @@ button.pi-collaboration-name:hover { color: var(--text-normal); }
 .pi-collaboration-message-line { display: flex; align-items: flex-end; gap: 10px; }
 .pi-collaboration-message-line > .pi-agent-avatar { width: 24px; height: 24px; flex: 0 0 24px; }
 .pi-collaboration-message-line > .pi-collaboration-bubble { max-width: min(740px, calc(100% - 34px)); }
+.pi-collaboration-message.is-no-avatar .pi-collaboration-sender { margin-left: 0; }
+.pi-collaboration-message.is-no-avatar .pi-collaboration-bubble { max-width: min(740px, 100%); }
 .pi-collaboration-modal-status { flex: 0 0 auto; text-align: center; font-size: 13px; color: var(--text-muted); padding: 0 20px; }
 .pi-collaboration-modal-status:empty { display: none; }
 .pi-collaboration-footer { display: flex; justify-content: center; padding: 20px; flex: 0 0 auto; }
@@ -2580,7 +2585,8 @@ button.pi-collaboration-earlier { display: block; margin: 0 auto; }
   color: #ededed;
 }
 .theme-dark .pi-collaboration-date,
-.theme-dark .pi-collaboration-sender { color: #a7bdc9; }
+.theme-dark .pi-collaboration-sender,
+.theme-dark .pi-collaboration-role-label { color: #a7bdc9; }
 .theme-dark .pi-collaboration-sender[data-role="folder"] { color: var(--text-accent); }
 .theme-dark button.pi-collaboration-close { background: #202020; color: #ededed; }
 @media (max-width: 480px) {
@@ -2590,6 +2596,39 @@ button.pi-collaboration-earlier { display: block; margin: 0 auto; }
   .pi-collaboration-transcript { padding-inline: 10px; }
   .pi-collaboration-bubble { font-size: 16px; }
   .pi-collaboration-incoming > .pi-collaboration-bubble { max-width: 96%; }
+}
+.pi-working-checklist {
+  flex: 1 0 100%;
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.pi-working-checklist[hidden] {
+  display: none !important;
+}
+.pi-working-checklist-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pi-working-checklist-mark {
+  flex: none;
+  width: 12px;
+  text-align: center;
+}
+.pi-working-checklist-item.is-completed {
+  opacity: 0.72;
+}
+.pi-working-checklist-item.is-in_progress .pi-working-checklist-text {
+  color: var(--text-normal);
+  font-weight: 500;
 }
 
 /* Phone companion (source: src/mobile/mobile.css). */
@@ -3728,6 +3767,13 @@ button.pi-today-item + button.pi-today-item {
   margin: 12px 0 0;
   font-size: 13px;
   color: var(--pi-secondary);
+}
+.pi-phone-view .pi-working-checklist {
+  margin-top: 8px;
+  color: var(--pi-secondary);
+}
+.pi-phone-view .pi-working-checklist-item.is-in_progress .pi-working-checklist-text {
+  color: var(--pi-ink);
 }
 .pi-phone-home-list:has(> .pi-phone-welcome) { padding: 0; }
 .pi-phone-welcome {

@@ -17,6 +17,7 @@ import { PairPhoneModal, renderPhoneSettings } from "./main.ts";
 import { PhoneSheet } from "./sheet.ts";
 import {
   iconButton,
+  renderWorkingChecklist,
   toolLabel,
 } from "../plugin/ui-elements.ts";
 import { PhoneAvatars } from "./avatar-sync.ts";
@@ -42,6 +43,7 @@ import type {
   Conversation,
   ConversationSummary,
   DelegationRecord,
+  RunProgress,
   ToolEvent,
 } from "../shared/types.ts";
 import {
@@ -122,6 +124,7 @@ export class MobileChatView extends ItemView {
   private draftTimer?: ReturnType<typeof setTimeout>;
   private messagesDirty = false;
   private pendingSendRow?: HTMLElement;
+  private checklistEl?: HTMLUListElement;
   private streamTimer?: ReturnType<typeof setTimeout>;
   private streams = new Map<string, { text: string; seq: number; finished?: boolean }>();
   private streamNodes = new Map<
@@ -956,6 +959,12 @@ export class MobileChatView extends ItemView {
         !this.streamTimer
       )
         this.scheduleStream();
+    } else if (event.type === "chat.progress") {
+      if (this.conversation && event.conversationId === this.conversation.id) {
+        this.conversation.progress = event.progress;
+        this.updateResponseStatus();
+        this.updateProgress(event.progress);
+      }
     } else if (event.type === "conversation.changed") {
       if(event.agentId===this.agent?.id && event.source==="delegation") void this.refreshIncoming(event.agentId,this.generation);
       this.conversationCache.invalidate(event.id);
@@ -965,7 +974,10 @@ export class MobileChatView extends ItemView {
         if (event.id !== this.conversation?.id) this.streams.delete(event.id);
         else if (!stream.finished) this.streams.set(event.id, { ...stream, finished: true });
       }
-      if (event.id === this.conversation?.id) this.queueRefresh();
+      if (event.id === this.conversation?.id) {
+        if (event.status !== "running") this.updateProgress(undefined);
+        this.queueRefresh();
+      }
       if (this.homeMode) this.queueHomeRefresh();
     } else if (event.type === "delegation.updated") {
       if (
@@ -1199,6 +1211,14 @@ export class MobileChatView extends ItemView {
         cancelled: "任务已停止，已完成的修改保留",
       }[c.status],
     });
+    this.checklistEl = this.timeline.createEl("ul", {
+      cls: "pi-working-checklist",
+      attr: { hidden: "" },
+    });
+    renderWorkingChecklist(
+      this.checklistEl,
+      c.status === "running" ? c.progress?.checklist : undefined,
+    );
     this.markdownCache.retain(retained);
     if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
     else
@@ -1207,6 +1227,16 @@ export class MobileChatView extends ItemView {
         previousTop + this.timeline.scrollHeight - previousHeight,
       );
     this.updateScrollButton();
+  }
+  private updateProgress(progress?: RunProgress) {
+    if (!this.checklistEl?.isConnected || this.homeMode || this.settings) return;
+    const follow =
+      this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
+    renderWorkingChecklist(
+      this.checklistEl,
+      this.conversation?.status === "running" ? progress?.checklist : undefined,
+    );
+    if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
   }
   private updateScrollButton() {
     this.scrollButton.hidden = this.homeMode ||

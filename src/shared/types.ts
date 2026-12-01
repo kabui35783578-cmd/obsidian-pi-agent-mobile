@@ -83,6 +83,18 @@ export interface DelegationRecord {
   summary?: string;
   messageCount?: number;
   outcome?: { verification?: string };
+  longWork?: {
+    id: string;
+    state:
+      | "queued"
+      | "running"
+      | "paused"
+      | "completed"
+      | "failed"
+      | "cancelled"
+      | "interrupted";
+    resultInChat?: boolean;
+  };
   conversationId: string;
   parentConversationId: string;
   messageIndex: number;
@@ -133,12 +145,17 @@ export interface Conversation {
   scheduledTaskId?: string;
   scheduledRunId?: string;
 }
+export interface TaskChecklistItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
 export interface RunProgress {
   taskId: string;
   phase: "preparing" | "connecting" | "waiting" | "thinking" | "responding" | "tool";
   startedAt: number;
   updatedAt: number;
   toolName?: string;
+  checklist?: TaskChecklistItem[];
 }
 export type ConversationSummary = Omit<
   Conversation,

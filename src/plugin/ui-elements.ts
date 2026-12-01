@@ -1,5 +1,5 @@
 import { App, TFile, setIcon, setTooltip } from "obsidian";
-import type { AgentRecord } from "../shared/types.ts";
+import type { AgentRecord, TaskChecklistItem } from "../shared/types.ts";
 
 import { isBuiltinAvatarId } from "../shared/emotion-ball/index.ts";
 import { renderAnimatedAvatar, type AvatarRenderOptions } from "./avatar-motion.ts";
@@ -126,6 +126,12 @@ export const toolLabel = (name: string) =>
     list_agents: "查看助手",
     create_agent: "创建助手",
     delegate_task: "交给专属助手",
+    start_task: "启动后台任务",
+    background_status: "查看后台任务",
+    background_stop: "停止后台任务",
+    start_long_task: "交办长任务",
+    save_task_progress: "保存阶段成果",
+    task_checklist: "更新任务清单",
     read_skill: "读取技能",
     tool_search: "按需发现服务工具",
     list_skills: "查找技能",
@@ -138,3 +144,32 @@ export const toolLabel = (name: string) =>
     : name.startsWith("mcp_")
       ? "调用工具连接"
       : name);
+
+/** Render active foreground checklist items compactly beneath the working indicator. */
+export function renderWorkingChecklist(
+  listEl: HTMLUListElement,
+  items?: readonly TaskChecklistItem[],
+) {
+  if (!items?.length) {
+    listEl.hidden = true;
+    listEl.replaceChildren();
+    return;
+  }
+  const doc = listEl.ownerDocument;
+  const rows = items.map((item) => {
+    const li = doc.createElement("li");
+    li.className = `pi-working-checklist-item is-${item.status}`;
+    const mark = doc.createElement("span");
+    mark.className = "pi-working-checklist-mark";
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent =
+      item.status === "completed" ? "✓" : item.status === "in_progress" ? "•" : "○";
+    const text = doc.createElement("span");
+    text.className = "pi-working-checklist-text";
+    text.textContent = item.content;
+    li.append(mark, text);
+    return li;
+  });
+  listEl.replaceChildren(...rows);
+  listEl.hidden = false;
+}

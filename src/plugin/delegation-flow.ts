@@ -6,6 +6,11 @@ import {
   type DelegationRecord,
 } from "../shared/types.ts";
 import { toolLabel } from "./ui-elements.ts";
+import {
+  delegationFoldedLabel,
+  delegationModalMessageKind,
+  isSelfExecutionDelegation,
+} from "../shared/delegation.ts";
 import { StreamingMarkdownRenderer } from "./chat/stream-markdown.ts";
 
 export type CollaborationPage = Conversation & {
@@ -53,6 +58,7 @@ export class DelegationFlow {
   private incoming: HTMLElement;
   private reply: HTMLElement;
   private count: HTMLElement;
+  private foldedPeer: HTMLElement;
   private streamRenderer?: StreamingMarkdownRenderer;
   private streamComponent?: Component;
   private streamText = "";
@@ -66,23 +72,42 @@ export class DelegationFlow {
     private record: DelegationRecord,
   ) {
     this.life = owner.addChild(new Component());
+    const selfExecution = isSelfExecutionDelegation(record);
     this.el = parent.createDiv({ cls: "pi-delegation pi-collaboration-flow" });
     this.el.dataset.conversationId = record.conversationId;
     this.live = this.el.createDiv({ cls: "pi-collaboration-live" });
     const sent = this.live.createDiv({ cls: "pi-collaboration-receipt" });
-    sent.createSpan({
-      text:
-        services.viewerAgentId === record.toAgentId ? "消息来自" : "已发消息给",
-    });
-    this.identity(sent, this.otherAgent(record));
+    if (selfExecution) {
+      const btn = sent.createEl("button", {
+        cls: "pi-collaboration-name",
+        text: "后台执行",
+        attr: { type: "button", "aria-expanded": "false" },
+      });
+      this.life.registerDomEvent(btn, "click", () => this.open());
+    } else {
+      sent.createSpan({
+        text:
+          services.viewerAgentId === record.toAgentId ? "消息来自" : "已发消息给",
+      });
+      this.identity(sent, this.otherAgent(record));
+    }
     this.status = this.live.createDiv({
       cls: "pi-collaboration-progress",
       attr: { role: "status", "aria-live": "polite" },
     });
     this.incoming = this.live.createDiv({ cls: "pi-collaboration-incoming" });
     const source = this.incoming.createDiv({ cls: "pi-collaboration-receipt" });
-    source.createSpan({ text: "消息来自" });
-    this.identity(source, this.otherAgent(record));
+    if (selfExecution) {
+      const btn = source.createEl("button", {
+        cls: "pi-collaboration-name",
+        text: "执行输出",
+        attr: { type: "button", "aria-expanded": "false" },
+      });
+      this.life.registerDomEvent(btn, "click", () => this.open());
+    } else {
+      source.createSpan({ text: "消息来自" });
+      this.identity(source, this.otherAgent(record));
+    }
     this.reply = this.incoming.createDiv({
       cls: "pi-collaboration-bubble markdown-rendered",
     });
@@ -91,11 +116,14 @@ export class DelegationFlow {
       attr: { type: "button", "aria-expanded": "false" },
     });
     this.count = this.folded.createSpan();
-    const target = services
-      .agents()
-      .find((a) => a.id === this.otherAgent(record));
-    if (target) services.avatar(this.folded, target);
-    this.folded.createSpan({ text: target?.name ?? "助手" });
+    this.foldedPeer = this.folded.createSpan({ cls: "pi-collaboration-folded-peer" });
+    if (!selfExecution) {
+      const target = services
+        .agents()
+        .find((a) => a.id === this.otherAgent(record));
+      if (target) services.avatar(this.foldedPeer, target);
+      this.foldedPeer.createSpan({ text: target?.name ?? "助手" });
+    }
     this.life.registerDomEvent(this.folded, "click", () => this.open());
     this.problem = this.el.createDiv({
       cls: "pi-collaboration-problem",
@@ -150,16 +178,18 @@ export class DelegationFlow {
   update(record: DelegationRecord) {
     this.record = record;
     this.el.dataset.status = record.status;
+    const folded = delegationFoldedLabel(record, this.services.viewerAgentId);
+    this.count.setText(folded.text);
+    this.foldedPeer.hidden = !folded.showPeer;
+    if (record.longWork) {
+      this.live.hidden = true;
+      this.folded.hidden = false;
+      this.problem.hidden = true;
+      return;
+    }
     this.live.hidden = !active(record);
     this.folded.hidden = active(record);
     this.status.setText(stateText(record));
-    this.count.setText(
-      Number.isSafeInteger(record.messageCount) && record.messageCount! >= 0
-        ? `${record.messageCount} 条消息${this.services.viewerAgentId === record.toAgentId ? "往来" : "来自"}：`
-        : this.services.viewerAgentId === record.toAgentId
-          ? "消息往来："
-          : "消息来自：",
-    );
     const problem = active(record) ? "" : record.error || stateText(record);
     this.problem.hidden = !problem;
     this.problem.setText(problem);
@@ -361,24 +391,42 @@ export class DelegationChatModal {
   }
   onOpen() {
     this.life.load();
+    const selfExecution = isSelfExecutionDelegation(this.record);
     const header = this.contentEl.createDiv({ cls: "pi-collaboration-header" });
-    const pair = header.createEl("button", { cls: "pi-collaboration-pair", attr: { type: "button", "aria-label": "关闭消息流转" } });
+    const pair = header.createEl("button", {
+      cls: "pi-collaboration-pair",
+      attr: {
+        type: "button",
+        "aria-label": selfExecution ? "关闭执行记录" : "关闭消息流转",
+      },
+    });
     this.life.registerDomEvent(pair, "click", () => this.close());
     this.pair = pair;
-    const desktop = !!this.anchor.closest(".pi-phone-view");
-    const selfId = this.services.viewerAgentId ?? this.record.fromAgentId;
-    const ids = desktop
-      ? [selfId === this.record.toAgentId ? this.record.fromAgentId : this.record.toAgentId, selfId]
-      : [this.record.fromAgentId, this.record.toAgentId];
-    for (const [index, id] of ids.entries()) {
+    if (selfExecution) {
+      pair.classList.add("is-self-execution");
       const person = pair.createSpan({ cls: "pi-collaboration-person" });
-      const agent = this.services.agents().find((a) => a.id === id);
+      const agent = this.services.agents().find((a) => a.id === this.record.toAgentId);
       if (agent) this.services.avatar(person, agent);
       person.createSpan({ cls: "pi-collaboration-pair-name", text: agent?.name ?? "助手" });
-      if (!index)
-        setIcon(pair.createSpan({ cls: "pi-collaboration-direction" }), "arrow-left-right");
+      pair.createSpan({ cls: "pi-collaboration-direction", text: "·" });
+      pair.createSpan({ cls: "pi-collaboration-role-label", text: "执行记录" });
+      this.modalEl.setAttribute("aria-label", `${agent?.name ?? "助手"}的执行记录`);
+    } else {
+      const desktop = !!this.anchor.closest(".pi-phone-view");
+      const selfId = this.services.viewerAgentId ?? this.record.fromAgentId;
+      const ids = desktop
+        ? [selfId === this.record.toAgentId ? this.record.fromAgentId : this.record.toAgentId, selfId]
+        : [this.record.fromAgentId, this.record.toAgentId];
+      for (const [index, id] of ids.entries()) {
+        const person = pair.createSpan({ cls: "pi-collaboration-person" });
+        const agent = this.services.agents().find((a) => a.id === id);
+        if (agent) this.services.avatar(person, agent);
+        person.createSpan({ cls: "pi-collaboration-pair-name", text: agent?.name ?? "助手" });
+        if (!index)
+          setIcon(pair.createSpan({ cls: "pi-collaboration-direction" }), "arrow-left-right");
+      }
+      this.modalEl.setAttribute("aria-label", pair.textContent + "的协作对话");
     }
-    this.modalEl.setAttribute("aria-label", pair.textContent + "的协作对话");
     this.body = this.contentEl.createDiv({
       cls: "pi-collaboration-transcript",
     });
@@ -390,7 +438,7 @@ export class DelegationChatModal {
     this.life.registerDomEvent(
       footer.createEl("button", {
         cls: "pi-collaboration-close",
-        text: "关闭聊天",
+        text: selfExecution ? "关闭记录" : "关闭聊天",
         attr: { type: "button" },
       }),
       "click",
@@ -563,27 +611,37 @@ export class DelegationChatModal {
             }),
         });
       }
-      const sender = this.services
-        .agents()
-        .find(
-          (a) =>
-            a.id ===
-            (message.role === "user"
-              ? this.record.fromAgentId
-              : this.record.toAgentId),
-        );
-      const row = this.body.createDiv({ cls: "pi-collaboration-message" });
+      const kind = delegationModalMessageKind(message.role, this.record);
+      const displaySender =
+        kind === "from"
+          ? this.services.agents().find((a) => a.id === this.record.fromAgentId)
+          : kind === "to"
+            ? this.services.agents().find((a) => a.id === this.record.toAgentId)
+            : undefined;
+      const linkAgent =
+        displaySender ??
+        this.services.agents().find((a) => a.id === this.record.toAgentId);
+      const row = this.body.createDiv({
+        cls: displaySender
+          ? "pi-collaboration-message"
+          : "pi-collaboration-message is-no-avatar",
+      });
       const label = row.createDiv({
         cls: "pi-collaboration-sender",
-        text: message.role === "system" ? "系统" : (sender?.name ?? "助手"),
+        text:
+          kind === "system"
+            ? "系统"
+            : kind === "task"
+              ? "任务要求"
+              : (displaySender?.name ?? "助手"),
       });
-      if (sender) label.dataset.role = sender.role;
+      if (displaySender) label.dataset.role = displaySender.role;
       const line = row.createDiv({ cls: "pi-collaboration-message-line" });
-      if (sender) this.services.avatar(line, sender);
+      if (displaySender) this.services.avatar(line, displaySender);
       const bubble = line.createDiv({
         cls: "pi-collaboration-bubble markdown-rendered",
       });
-      ready.push(this.services.render(message.text, bubble, rendering, sender));
+      ready.push(this.services.render(message.text, bubble, rendering, linkAgent));
     }
     if (!this.data!.messages.length)
       this.body.createDiv({
