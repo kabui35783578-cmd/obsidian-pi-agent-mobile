@@ -1,3 +1,8 @@
+# 0.3.6 移动端交互确认卡片与工具标签补全
+
+- 在手机聊天输入框上方新增 `.pi-interaction-dock` 交互卡片区，对接电脑端 `chat.interaction` 推送与 `chat.interactions` / `chat.interaction.resolve` 接口，支持 `ask_user` 选项点选与自由文本回复、`propose_plan` 计划审批/修改/取消以及高危操作和权限申请确认；等待确认期间状态栏显示「等待你确认…」并联动头像等待表情。
+- 手机提交消息时携带 `supportsInteractions: true` 声明交互卡片支持，并在 `toolLabel` 补齐 `ask_user`（「向你确认细节」）、`ask_note_task_user`、`propose_plan`、`request_permission` 及近期新增工具中文名称；卡片样式遵循 Grok Bot 浅/深色规范并适配 16px 输入字号防 iOS 缩放。
+
 # 0.3.5 实时任务清单与执行记录优化
 
 - 手机主聊天接收 `chat.progress` 推送后实时渲染 `.pi-working-checklist`，按已完成、进行中、待办区分展示多步任务进度。

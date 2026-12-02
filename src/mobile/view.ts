@@ -34,6 +34,11 @@ import { SlashMenu } from "../plugin/slash-menu.ts";
 import { handleSlashUI } from "../plugin/command-ui.ts";
 import { CommandDraft } from "../plugin/command-draft.ts";
 import { parseSlash } from "../shared/slash-commands.ts";
+import { renderInteractionCard } from "../plugin/interaction-card.ts";
+import type {
+  ChatInteractionReply,
+  ChatInteractionRequest,
+} from "../shared/chat-interaction.ts";
 import { errorText } from "../shared/types.ts";
 import { renderAssistantModel } from "./assistant-model.ts";
 import { PhoneToday } from "./today-view.ts";
@@ -101,6 +106,9 @@ export class MobileChatView extends ItemView {
   private disposeSettings?: () => void;
   private timeline!: HTMLElement;
   private footer!: HTMLElement;
+  private interactionEl!: HTMLElement;
+  private interactions: ChatInteractionRequest[] = [];
+  private interactionRevision = 0;
   private responseStatus!: HTMLElement;
   private responseAvatar!: HTMLElement;
   private responseText!: HTMLElement;
@@ -308,6 +316,8 @@ export class MobileChatView extends ItemView {
     );
     this.scrollButton.hidden = true;
     this.timeline.addEventListener("scroll", () => this.updateScrollButton());
+    this.interactionEl = this.footer.createDiv({ cls: "pi-interaction-dock" });
+    this.interactionEl.hidden = true;
     const composer = this.footer.createDiv({ cls: "pi-chat-composer" });
     this.attachmentEl = composer.createDiv({ cls: "pi-attachment-list" });
     const line = composer.createDiv({ cls: "pi-composer-line" });
@@ -512,6 +522,7 @@ export class MobileChatView extends ItemView {
       conversation,
       toolName ? { phase: "tool", toolName }
         : streamed ? { phase: "responding" } : conversation?.progress,
+      Boolean(conversation && this.activeInteractions(conversation.id).length > 0),
     );
   }
   private controls() {
@@ -658,6 +669,8 @@ export class MobileChatView extends ItemView {
     this.saveDraft();
     this.agent = agent;
     this.conversation = undefined;
+    this.interactions = [];
+    this.renderInteractions();
     this.input.value = "";
     this.attachment = undefined;
     this.imageAttachment = undefined;
@@ -719,6 +732,9 @@ export class MobileChatView extends ItemView {
       this.setScreen(false);
       this.resizeInput();
       this.renderMessages();
+      this.interactions = [];
+      this.renderInteractions();
+      void this.refreshInteractions(id);
       void this.refreshIncoming(conversation.agentId,generation);
       if (cached) void this.refreshConversation();
     } catch (e) {
@@ -800,8 +816,61 @@ export class MobileChatView extends ItemView {
       }
       if (redraw) this.renderMessages();
       this.controls();
+      void this.refreshInteractions(id);
     } catch (e) {
       if (revision === this.refreshVersion && generation === this.generation) this.fail(e);
+    }
+  }
+  private activeInteractions(id = this.conversation?.id) {
+    return id
+      ? this.interactions.filter(
+          (req) => req.conversationId === id || req.rootConversationId === id,
+        )
+      : [];
+  }
+  private renderInteractions() {
+    if (!this.interactionEl) return;
+    this.interactionEl.empty();
+    const items = this.activeInteractions();
+    this.interactionEl.hidden = !items.length;
+    for (const req of items) {
+      renderInteractionCard(this.interactionEl, req, (reply) => {
+        void this.resolveInteraction(req.id, reply);
+      });
+    }
+    this.updateScrollButton();
+  }
+  private async refreshInteractions(expectedId = this.conversation?.id) {
+    if (!expectedId || this.closed || !this.plugin.client.connected) return;
+    const revision = ++this.interactionRevision;
+    try {
+      const items = await this.plugin.client.call<ChatInteractionRequest[]>(
+        "chat.interactions",
+        { conversationId: expectedId },
+      );
+      if (
+        revision !== this.interactionRevision ||
+        this.closed ||
+        this.conversation?.id !== expectedId
+      )
+        return;
+      this.interactions = Array.isArray(items) ? items : [];
+      this.renderInteractions();
+      this.updateResponseStatus();
+    } catch {
+      /* Ignore transient poll errors or older desktop hosts without chat.interactions. */
+    }
+  }
+  private async resolveInteraction(id: string, reply: ChatInteractionReply) {
+    try {
+      await this.plugin.client.call("chat.interaction.resolve", { id, reply });
+      this.interactions = this.interactions.filter((item) => item.id !== id);
+      this.renderInteractions();
+      this.updateResponseStatus();
+      await this.refreshInteractions();
+    } catch (e) {
+      this.fail(e);
+      await this.refreshInteractions();
     }
   }
   private queueRefresh() {
@@ -874,7 +943,11 @@ export class MobileChatView extends ItemView {
     if (event.type === "tool.event" && this.today?.isOpen) this.today.refresh();
     if (event.type === "connection") {
       this.today?.refresh();
-      if (this.plugin.client.connected) this.refreshAvatars();
+      if (this.plugin.client.connected) {
+        this.refreshAvatars();
+        if (!this.homeMode && this.conversation?.id)
+          void this.refreshInteractions(this.conversation.id);
+      }
       this.controls();
       if (
         this.homeMode &&
@@ -907,6 +980,7 @@ export class MobileChatView extends ItemView {
       if (id && !this.homeMode) {
         if (!this.settings && this.streams.get(id)?.text) this.ensureStreamNode(id);
         if (this.flushStreams()) this.scheduleStream();
+        void this.refreshInteractions(id);
       }
       const pending = id && this.pendingSends.get(id);
       if (pending && !pending.finished)
@@ -993,6 +1067,13 @@ export class MobileChatView extends ItemView {
         this.messagesDirty = true;
         this.queueRefresh();
       }
+    } else if (
+      event.type === "chat.interaction" &&
+      !this.homeMode &&
+      this.conversation?.id &&
+      event.conversationId === this.conversation.id
+    ) {
+      void this.refreshInteractions(this.conversation.id);
     } else if (
       event.type === "tool.event" &&
       event.conversationId === this.conversation?.id
@@ -1443,11 +1524,14 @@ export class MobileChatView extends ItemView {
       this.avatars.render(this.responseAvatar, this.agent);
       this.responseAgentId = this.agent.id;
     }
+    const waiting = this.activeInteractions(c.id).length > 0;
     const index = activityIndex(c);
     const live = toolSteps(c.events).reverse().find(event => event.status === "running" &&
       (event.messageIndex === undefined || event.messageIndex === index));
     this.updateChatAvatar(live?.name);
-    const label = live ? "正在" + toolLabel(live.name) + "…" : this.streams.get(c.id)?.text ? "正在回复…" : "正在处理…";
+    const label = waiting
+      ? "等待你确认…"
+      : live ? "正在" + toolLabel(live.name) + "…" : this.streams.get(c.id)?.text ? "正在回复…" : "正在处理…";
     if (this.responseText.textContent !== label) this.responseText.setText(label);
   }
   private clearStreamNodes() {
@@ -1737,7 +1821,13 @@ export class MobileChatView extends ItemView {
     try {
       const result = await this.plugin.client.mutation(
         "chat.submit",
-        { id, text: operation.text, attachment: operation.attachment, image: operation.image },
+        {
+          id,
+          text: operation.text,
+          attachment: operation.attachment,
+          image: operation.image,
+          supportsInteractions: true,
+        },
         operation.operationId,
       );
       if (result.status === "failed" || result.status === "uncertain")
