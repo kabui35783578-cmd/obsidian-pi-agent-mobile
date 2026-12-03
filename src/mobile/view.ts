@@ -1,4 +1,4 @@
-import { streamFrame } from "./stream-frame.ts";
+import { acceptChatStage, type ChatStageCommit } from "../shared/chat-stage.ts";
 import { WorkActivity } from "../plugin/work-activity.ts";
 import { safeRemoteMarkdown } from "./artifacts.ts";
 import { receiptOwner, receiptPositions } from "./collaboration-timeline.ts";
@@ -135,7 +135,8 @@ export class MobileChatView extends ItemView {
   private messagesDirty = false;
   private pendingSendRow?: HTMLElement;
   private checklistEl?: HTMLUListElement;
-  private streamTimer?: ReturnType<typeof setTimeout>;
+  private streamFrame?: number;
+  private dirtyStreams = new Set<string>();
   private streams = new Map<string, { text: string; seq: number; finished?: boolean }>();
   private streamNodes = new Map<
     string,
@@ -405,9 +406,9 @@ export class MobileChatView extends ItemView {
     this.saveDraft();
     this.unsubscribe?.();
     clearTimeout(this.refreshTimer);
-    clearTimeout(this.streamTimer);
+    this.cancelStreamFrame();
     clearTimeout(this.homeRefreshTimer);
-    this.refreshTimer = this.streamTimer = this.homeRefreshTimer = undefined;
+    this.refreshTimer = this.homeRefreshTimer = undefined;
   }
   private welcome() {
     this.today?.close(false);
@@ -948,7 +949,7 @@ export class MobileChatView extends ItemView {
     if (event.type === "tool.event" && this.today?.isOpen) this.today.refresh();
     if (event.type === "artifact.changed" && event.conversationId === this.conversation?.id && !this.homeMode) {
       this.artifacts?.invalidate(event.artifactId, event.version, event.at);
-      if (!event.contentOnly) {
+      if (!event.contentOnly && this.conversation?.artifactCards?.some((card) => card.id === event.artifactId)) {
         this.conversationCache.invalidate(event.conversationId);
         this.queueRefresh();
       }
@@ -992,7 +993,8 @@ export class MobileChatView extends ItemView {
       const id = this.conversation?.id;
       if (id && !this.homeMode) {
         if (!this.settings && this.streams.get(id)?.text) this.ensureStreamNode(id);
-        if (this.flushStreams()) this.scheduleStream();
+        this.dirtyStreams.add(id);
+        this.flushStreams();
         void this.refreshInteractions(id);
       }
       const pending = id && this.pendingSends.get(id);
@@ -1022,9 +1024,13 @@ export class MobileChatView extends ItemView {
       if (before && event.remoteSequence <= before.seq) return;
       this.streams.set(id, { text: "", seq: event.remoteSequence });
       if (!this.homeMode && id === this.conversation?.id) {
-        this.flushStreams();
+        const handled = event.stage && this.commitStreamStage(event.stage);
+        if (!handled) {
+          this.dirtyStreams.add(id);
+          this.flushStreams();
+          this.queueRefresh();
+        }
         this.updateResponseStatus();
-        this.queueRefresh();
       } else if (!this.homeMode) this.delegationViews.get(id)?.stream("");
     } else if (event.type === "chat.delta") {
       const before = this.streams.get(event.conversationId);
@@ -1034,18 +1040,16 @@ export class MobileChatView extends ItemView {
         text: previousText + event.delta,
         seq: event.remoteSequence,
       });
-      if (!this.homeMode && !this.settings && event.conversationId === this.conversation?.id &&
-          !previousText.trim() && event.delta.trim()) {
-        this.ensureStreamNode(event.conversationId);
-        this.flushStreams();
-        this.updateResponseStatus();
+      if (!this.homeMode &&
+          (event.conversationId === this.conversation?.id || this.delegationViews.has(event.conversationId))) {
+        this.dirtyStreams.add(event.conversationId);
+        if (!this.settings && event.conversationId === this.conversation?.id &&
+            !previousText.trim() && event.delta.trim()) {
+          this.ensureStreamNode(event.conversationId);
+          this.flushStreams();
+          this.updateResponseStatus();
+        } else this.scheduleStream();
       }
-      if (
-        !this.homeMode &&
-        (this.streamNodes.has(event.conversationId) || this.delegationViews.has(event.conversationId)) &&
-        !this.streamTimer
-      )
-        this.scheduleStream();
     } else if (event.type === "chat.progress") {
       if (this.conversation && event.conversationId === this.conversation.id) {
         this.conversation.progress = event.progress;
@@ -1062,8 +1066,14 @@ export class MobileChatView extends ItemView {
         else if (!stream.finished) this.streams.set(event.id, { ...stream, finished: true });
       }
       if (event.id === this.conversation?.id) {
-        if (event.status !== "running") this.updateProgress(undefined);
-        this.queueRefresh();
+        if (event.status !== "running") {
+          this.updateProgress(undefined);
+          this.queueRefresh();
+        } else {
+          const c = this.conversation!;
+          if (c.status !== event.status || event.messageCount !== (c.totalMessages ?? (c.messageOffset ?? 0) + c.messages.length))
+            this.queueRefresh();
+        }
       }
       if (this.homeMode) this.queueHomeRefresh();
     } else if (event.type === "delegation.updated") {
@@ -1105,7 +1115,14 @@ export class MobileChatView extends ItemView {
             (item.name === "delegate_task" || item.name.startsWith("delegate:")))));
         this.updateActivity(view, steps, index, activityIndex(conversation));
         if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
-      } else {
+      } else if (conversation.status === "running" && event.messageIndex !== undefined) {
+        const anchor = this.timeline.querySelector<HTMLElement>('[data-message-index="' + event.messageIndex + '"]');
+        if (anchor) {
+          const activity = this.renderActivity(conversation.events.filter((item) => item.messageIndex === event.messageIndex), event.messageIndex, activityIndex(conversation));
+          anchor.after(activity.el);
+          if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
+        }
+      } else if (conversation.status !== "running") {
         this.messagesDirty = true;
         this.queueRefresh();
       }
@@ -1173,7 +1190,10 @@ export class MobileChatView extends ItemView {
       if (group) group.push(event);
       else eventGroups.set(index, [event]);
     }
-    const shownStream = this.streamNodes.get(c.id)?.shown;
+    const carried = this.streamNodes.get(c.id);
+    const liveText = this.streams.get(c.id)?.text;
+    const preserve = carried && liveText?.startsWith(carried.shown) && (c.status === "running" || liveText);
+    if (preserve) this.streamNodes.delete(c.id);
     this.clearStreamNodes();
     this.timeline.empty();
     this.pendingSendRow = undefined;
@@ -1246,6 +1266,7 @@ export class MobileChatView extends ItemView {
           message.role +
           (message.kind === "command" ? " pi-message-command" : ""),
       });
+      row.dataset.messageIndex = String(offset + index);
       if (message.role === "user" && (message.origin ?? c.source) !== "mobile")
         row.createDiv({
           cls: "pi-message-origin",
@@ -1298,10 +1319,16 @@ export class MobileChatView extends ItemView {
     for (const item of incoming) if (item.index === c.messages.length) this.delegation(item.record, retained, true);
     this.renderPendingSend();
     if (c.status === "running" || this.streams.get(c.id)?.text) {
-      const stream = this.streams.get(c.id)?.text;
-      const entry = this.ensureStreamNode(c.id, stream?.startsWith(shownStream ?? "") ? shownStream : undefined);
-      if (stream && !entry.shown.trim()) this.flushStreams();
-      if (stream) this.scheduleStream();
+      if (preserve && carried) {
+        this.timeline.appendChild(carried.row);
+        this.streamNodes.set(c.id, carried);
+      }
+      const entry = this.ensureStreamNode(c.id);
+      if (liveText) {
+        this.dirtyStreams.add(c.id);
+        if (!entry.shown.trim()) this.flushStreams();
+        else this.scheduleStream();
+      }
     }
     this.timeline.createDiv({
       cls: "pi-phone-result-status",
@@ -1352,6 +1379,7 @@ export class MobileChatView extends ItemView {
       this.activityViews.set(key, view);
     } else this.timeline.appendChild(view.el);
     this.updateActivity(view, toolSteps(events), index, activeIndex);
+    return view;
   }
   private updateActivity(view: WorkActivity, steps: ToolEvent[], index: number | undefined, activeIndex: number) {
     const conversation = this.conversation!;
@@ -1564,35 +1592,67 @@ export class MobileChatView extends ItemView {
     }
     this.streamNodes.clear();
   }
+  private commitStreamStage(stage: ChatStageCommit) {
+    const c = this.conversation;
+    if (!c) return false;
+    const result = acceptChatStage(c, stage);
+    if (result === "invalid") return false;
+    if (result === "known") {
+      const old = this.streamNodes.get(c.id);
+      old?.renderer.dispose();
+      old?.row.remove();
+      this.streamNodes.delete(c.id);
+      return true;
+    }
+    this.refreshVersion++;
+    this.conversationCache.invalidate(c.id);
+    if (result === "gap") this.queueRefresh();
+    if (this.settings) { this.messagesDirty = true; return true; }
+    const follow = this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
+    const entry = this.ensureStreamNode(c.id);
+    entry.row.dataset.messageIndex = String(stage.index);
+    entry.row.hidden = false;
+    if (entry.shown !== stage.message.text) entry.renderer.update(stage.message.text);
+    entry.renderer.dispose();
+    this.streamNodes.delete(c.id);
+    this.dirtyStreams.delete(c.id);
+    if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
+    this.updateScrollButton();
+    return true;
+  }
+  private cancelStreamFrame() {
+    if (this.streamFrame !== undefined)
+      this.timeline?.ownerDocument.defaultView?.cancelAnimationFrame(this.streamFrame);
+    this.streamFrame = undefined;
+    this.dirtyStreams.clear();
+  }
   private scheduleStream() {
-    if (this.streamTimer || this.closed || this.homeMode || this.settings) return;
-    this.streamTimer = setTimeout(() => {
-      this.streamTimer = undefined;
-      if (this.flushStreams()) this.scheduleStream();
-    }, 16);
+    if (this.streamFrame !== undefined || this.closed || this.homeMode || this.settings) return;
+    const win = this.timeline?.ownerDocument.defaultView;
+    if (!win) return;
+    this.streamFrame = win.requestAnimationFrame(() => {
+      this.streamFrame = undefined;
+      this.flushStreams();
+    });
   }
   private flushStreams() {
-    if (this.homeMode || this.settings) return false;
+    if (this.homeMode || this.settings || !this.dirtyStreams.size) return;
     const follow = this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
-    let pending = false, changed = false;
-    for (const [id, entry] of this.streamNodes) {
+    let changed = false;
+    for (const id of this.dirtyStreams) {
       const text = this.streams.get(id)?.text ?? "";
-      if (!entry.renderer.isConnected) continue;
-      const frame = streamFrame(text, entry.shown);
-      if (frame.value !== entry.shown) {
-        entry.shown = frame.value;
-        entry.row.hidden = !frame.value;
-        entry.renderer.update(frame.value);
+      const entry = this.streamNodes.get(id);
+      if (entry?.renderer.isConnected && text !== entry.shown) {
+        entry.shown = text;
+        entry.row.hidden = !text;
+        entry.renderer.update(text);
         changed = true;
       }
-      pending ||= frame.pending;
+      this.delegationViews.get(id)?.stream(text);
     }
-    for (const [id, view] of this.delegationViews) {
-      view.stream(this.streams.get(id)?.text ?? "");
-    }
+    this.dirtyStreams.clear();
     if (changed && follow) this.timeline.scrollTop = this.timeline.scrollHeight;
     if (changed) this.updateScrollButton();
-    return pending;
   }
   private ensureStreamNode(id: string, text = "") {
     const existing = this.streamNodes.get(id);
@@ -2407,8 +2467,11 @@ export class MobileChatView extends ItemView {
     if (wasOpen && !this.closed && !this.homeMode) {
       if (this.messagesDirty) this.renderMessages();
       const id = this.conversation?.id;
-      if (id && this.streams.get(id)?.text) this.ensureStreamNode(id);
-      if (this.flushStreams()) this.scheduleStream();
+      if (id && this.streams.get(id)?.text) {
+        this.ensureStreamNode(id);
+        this.dirtyStreams.add(id);
+        this.flushStreams();
+      }
       this.updateResponseStatus();
     }
     this.settingsTrigger?.focus();

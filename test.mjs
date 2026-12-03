@@ -98,6 +98,7 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
     conversation: { id },
     streams: new Map(),
     streamNodes: new Map(),
+    dirtyStreams: new Set(),
     delegationViews: new Map(),
     ensureStreamNode() {},
     flushStreams() { visible = this.streams.get(id)?.text ?? ""; },
@@ -116,4 +117,23 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
   delta("下一段", 102);
   assert.equal(visible, "下一段");
   assert.equal(refreshes, 1);
+
+  const row = { dataset: {}, hidden: false };
+  const ordinary = { role: "assistant", kind: "progress", text: "下一段", at: "now" };
+  let disposed = 0;
+  const painted = { row, shown: "下一段", renderer: { update() { assert.fail("repainted a complete bubble"); }, dispose() { disposed++; } } };
+  Object.assign(view, {
+    conversation: { id, messages: [], totalMessages: 0 },
+    refreshVersion: 0, timeline: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
+    ensureStreamNode() { return painted; }, updateScrollButton() {},
+    conversationCache: { invalidate() {} },
+  });
+  view.streamNodes.set(id, painted);
+  view.onEvent({ type: "chat.streamReset", conversationId: id, remoteSequence: 103, stage: { index: 0, message: ordinary } });
+  assert.equal(view.conversation.messages[0], ordinary);
+  assert.equal(row.dataset.messageIndex, "0");
+  assert.equal(row.hidden, false);
+  assert.equal(disposed, 1);
+  assert.equal(view.streamNodes.has(id), false);
+  assert.equal(refreshes, 1, "a committed stage should not request the conversation again");
 });

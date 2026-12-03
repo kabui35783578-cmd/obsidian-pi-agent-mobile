@@ -117,6 +117,8 @@ export interface ToolEvent {
   messageIndex?: number;
 }
 export interface Conversation {
+  messageOffset?: number;
+  totalMessages?: number;
   artifactCards?: import("./mobile-artifacts.ts").MobileArtifactSummary[];
   background?: boolean;
   execution?: unknown;
