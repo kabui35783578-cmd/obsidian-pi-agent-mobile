@@ -14,7 +14,9 @@ import {
 } from "obsidian";
 import type MobilePlugin from "./main.ts";
 import { PairPhoneModal, renderPhoneSettings } from "./main.ts";
-import { PhoneArtifactView, phoneArtifactCard } from "./phone-artifact.ts";
+import { PhoneArtifactView, phoneArtifactCard, updatePhoneArtifactCard } from "./phone-artifact.ts";
+import { ARTIFACT_KIND_META } from "../shared/artifacts.ts";
+import type { MobileArtifactActivity } from "../shared/mobile-artifacts.ts";
 import { PhoneSheet } from "./sheet.ts";
 import {
   iconButton,
@@ -184,6 +186,8 @@ export class MobileChatView extends ItemView {
   private avatars: PhoneAvatars;
   private today?: PhoneToday;
   private artifacts?: PhoneArtifactView;
+  private artifactActivity = new Map<string, Map<string, MobileArtifactActivity>>();
+  private liveArtifactCards?: HTMLElement;
   private previousRunning?: boolean;
   private shownAttachment?: string;
   constructor(
@@ -947,6 +951,16 @@ export class MobileChatView extends ItemView {
   private onEvent(event: any) {
     if (this.closed) return;
     if (event.type === "tool.event" && this.today?.isOpen) this.today.refresh();
+    if (event.type === "artifact.activity") {
+      this.rememberArtifactActivity(event);
+      if (event.conversationId === this.conversation?.id && !this.homeMode && !this.settings) {
+        const follow = this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
+        this.renderArtifactActivity(event.conversationId);
+        if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
+        this.updateScrollButton();
+      }
+      return;
+    }
     if (event.type === "artifact.changed" && event.conversationId === this.conversation?.id && !this.homeMode) {
       this.artifacts?.invalidate(event.artifactId, event.version, event.at);
       if (!event.contentOnly && this.conversation?.artifactCards?.some((card) => card.id === event.artifactId)) {
@@ -987,6 +1001,10 @@ export class MobileChatView extends ItemView {
       this.summariesLoaded = false;
       this.homeRevision++;
       this.prefetchRevision++;
+      this.artifactActivity.clear();
+      for (const activity of event.artifacts ?? []) this.rememberArtifactActivity(activity);
+      if (this.conversation && !this.homeMode && !this.settings)
+        this.renderArtifactActivity(this.conversation.id);
       this.streams.clear();
       for (const stream of event.streams ?? [])
         this.streams.set(stream.conversationId, stream);
@@ -1059,6 +1077,7 @@ export class MobileChatView extends ItemView {
     } else if (event.type === "conversation.changed") {
       if(event.agentId===this.agent?.id && event.source==="delegation") void this.refreshIncoming(event.agentId,this.generation);
       this.conversationCache.invalidate(event.id);
+      if (event.status !== "running") this.artifactActivity.delete(event.id);
       // Keep the current stream visible until its final conversation is fetched.
       const stream = this.streams.get(event.id);
       if (stream && event.status !== "running") {
@@ -1293,7 +1312,15 @@ export class MobileChatView extends ItemView {
           const cards = row.createDiv({ cls: "pi-phone-artifact-cards" });
           for (const ref of message.artifactRefs) {
             const item = c.artifactCards?.find((entry) => entry.id === ref.artifactId);
-            phoneArtifactCard(cards, item, ref.version, () => this.openArtifacts(ref));
+            const live = this.liveArtifactCards?.dataset.conversationId === c.id
+              ? Array.from(this.liveArtifactCards.querySelectorAll("button")).find((button) =>
+                  button.dataset.artifactId === ref.artifactId && button.dataset.version === String(ref.version))
+              : undefined;
+            const card = phoneArtifactCard(cards, item, ref.version, () => this.openArtifacts(ref), live);
+            if (live) {
+              delete card.dataset.toolCallId;
+              cards.appendChild(card);
+            }
           }
         }
         if (message.text.trim()) {
@@ -1330,6 +1357,7 @@ export class MobileChatView extends ItemView {
         else this.scheduleStream();
       }
     }
+    this.renderArtifactActivity(c.id);
     this.timeline.createDiv({
       cls: "pi-phone-result-status",
       text: {
@@ -1673,7 +1701,8 @@ export class MobileChatView extends ItemView {
     }
     const row = this.timeline.createDiv({ cls: "pi-message pi-message-assistant" });
     row.hidden = !text;
-    this.timeline.querySelector(".pi-phone-result-status")?.before(row);
+    const liveCards = this.liveArtifactCards?.parentElement === this.timeline ? this.liveArtifactCards : undefined;
+    (liveCards ?? this.timeline.querySelector(".pi-phone-result-status"))?.before(row);
     const bubble = row.createDiv({
       cls: "pi-message-bubble markdown-rendered pi-phone-stream",
     });
@@ -1706,6 +1735,61 @@ export class MobileChatView extends ItemView {
     this.streamNodes.set(id, entry);
     return entry;
   }
+  private rememberArtifactActivity(event: MobileArtifactActivity) {
+    let calls = this.artifactActivity.get(event.conversationId);
+    if (event.done) {
+      calls?.delete(event.toolCallId);
+      if (!calls?.size) this.artifactActivity.delete(event.conversationId);
+      return;
+    }
+    if (!calls) this.artifactActivity.set(event.conversationId, calls = new Map());
+    calls.set(event.toolCallId, event);
+  }
+
+  private renderArtifactActivity(id: string) {
+    if (this.liveArtifactCards?.dataset.conversationId !== id) {
+      this.liveArtifactCards?.remove();
+      this.liveArtifactCards = undefined;
+    }
+    const calls = this.artifactActivity.get(id);
+    if (!calls?.size) {
+      this.liveArtifactCards?.remove();
+      this.liveArtifactCards = undefined;
+      return;
+    }
+    const refs = new Set(this.conversation?.messages.flatMap((message) =>
+      (message.artifactRefs ?? []).map((ref) => JSON.stringify([ref.artifactId, ref.version]))) ?? []);
+    const container = this.liveArtifactCards ?? this.timeline.createDiv({ cls: "pi-phone-artifact-cards pi-phone-live-artifacts" });
+    container.dataset.conversationId = id;
+    this.liveArtifactCards = container;
+    const existing = new Map(Array.from(container.querySelectorAll("button")).map((card) => [card.dataset.toolCallId, card]));
+    for (const activity of calls.values()) {
+      const { toolCallId, ready } = activity;
+      if (ready && refs.has(JSON.stringify([ready.artifactId, ready.version]))) continue;
+      const meta = activity.kind && ARTIFACT_KIND_META[activity.kind];
+      const card = updatePhoneArtifactCard(container, existing.get(toolCallId), activity.title || "产出物",
+        meta?.icon || "file-text", ready ? "待确认" : "正在创建",
+        ready ? () => this.openArtifacts(ready) : undefined);
+      card.dataset.toolCallId = toolCallId;
+      if (ready) {
+        card.dataset.artifactId = ready.artifactId;
+        card.dataset.version = String(ready.version);
+      }
+      existing.delete(toolCallId);
+    }
+    for (const card of existing.values()) card.remove();
+    if (!container.childElementCount) {
+      container.remove();
+      this.liveArtifactCards = undefined;
+    } else if (container.parentElement !== this.timeline) {
+      const status = this.timeline.querySelector(".pi-phone-result-status");
+      this.timeline.insertBefore(container, status);
+    } else {
+      const status = this.timeline.querySelector(".pi-phone-result-status");
+      if (status && container.nextElementSibling !== status) status.before(container);
+    }
+  }
+
   private confirmedPendingSend(c: Conversation, pending: PendingSend) {
     const { operation, after } = pending;
     const offset = (c as Conversation & { messageOffset?: number }).messageOffset ?? 0;

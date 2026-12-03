@@ -14,20 +14,40 @@ export interface PhoneArtifactRequest {
 }
 type Request = (method: string, args: PhoneArtifactRequest) => Promise<MobileArtifactResponse>;
 
-export function phoneArtifactCard(target: HTMLElement, item: MobileArtifactSummary | undefined, version: number | undefined, open: () => void) {
+export function phoneArtifactCard(
+  target: HTMLElement, item: MobileArtifactSummary | undefined, version: number | undefined,
+  open: () => void, button?: HTMLButtonElement,
+) {
   const meta = item && ARTIFACT_KIND_META[item.kind];
   const revision = version === undefined ? item?.versions.at(-1) : item?.versions.find((entry) => entry.version === version);
-  const label = revision?.title || item?.title || "查看产物";
   const state = revision?.savedPath ? "已保存" : revision?.pendingPath ? "待确认保存" :
-    revision?.discarded ? "已丢弃" : item && !revision ? "版本已清理" : undefined;
-  const button = target.createEl("button", { cls: "pi-phone-artifact-card", attr: { type: "button" } });
-  setIcon(button.createSpan({ cls: "pi-phone-artifact-icon", attr: { "aria-hidden": "true" } }), meta?.icon ?? "file-text");
-  const text = button.createSpan({ cls: "pi-phone-artifact-label" });
-  text.createEl("strong", { text: label });
+    revision?.discarded ? "已丢弃" : revision ? "待确认" : item ? "版本已清理" : undefined;
   const details = [meta?.label, revision?.version ?? version ? "第 " + (revision?.version ?? version) + " 版" : "", state].filter(Boolean);
-  if (details.length) text.createEl("small", { text: details.join(" · ") });
-  setIcon(button.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-right");
-  button.addEventListener("click", open);
+  return updatePhoneArtifactCard(target, button, revision?.title || item?.title || "查看产物",
+    meta?.icon ?? "file-text", details.join(" · "), open);
+}
+
+export function updatePhoneArtifactCard(
+  target: HTMLElement, button: HTMLButtonElement | undefined,
+  title: string, icon: string, details: string, open?: () => void,
+) {
+  const card = button ?? target.createEl("button", { cls: "pi-phone-artifact-card", attr: { type: "button" } });
+  const signature = JSON.stringify([title, icon, details, Boolean(open)]);
+  if (card.dataset.presentation !== signature) {
+    card.empty();
+    card.disabled = !open;
+    card.toggleClass("is-creating", !open);
+    setIcon(card.createSpan({ cls: "pi-phone-artifact-icon", attr: { "aria-hidden": "true" } }), icon);
+    const text = card.createSpan({ cls: "pi-phone-artifact-label" });
+    text.createEl("strong", { text: title });
+    if (details) text.createEl("small", { text: details, attr: open ? {} : { role: "status" } });
+    const indicator = card.createSpan({ attr: { "aria-hidden": "true" } });
+    if (open) setIcon(indicator, "chevron-right");
+    else indicator.addClass("pi-artifact-dot");
+    card.dataset.presentation = signature;
+  }
+  card.onclick = open ?? null;
+  return card;
 }
 
 function action(parent: HTMLElement, text: string, run: () => void, cls?: string) {

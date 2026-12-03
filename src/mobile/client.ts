@@ -202,7 +202,7 @@ export class MobileClient {
         "已连接 · " +
         (this.description?.vaultName || this.credential?.vaultName);
       if (batch.reset)
-        this.emit({ type: "remote.reset", streams: batch.streams });
+        this.emit({ type: "remote.reset", streams: batch.streams, artifacts: batch.artifacts });
       for (const item of batch.events)
         this.emit({ ...item.event, remoteSequence: item.seq });
     } catch (error) {

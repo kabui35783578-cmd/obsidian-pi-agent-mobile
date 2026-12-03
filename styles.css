@@ -5192,6 +5192,17 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   border-radius: 13px;
 }
 .pi-phone-artifact-card:active { background: var(--pi-hover); }
+:is(.pi-phone-view, .pi-phone-artifact-container) button.pi-phone-artifact-card.is-creating {
+  opacity: 1;
+  cursor: default;
+}
+.pi-phone-artifact-card.is-creating .pi-artifact-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-accent);
+}
+.pi-phone-live-artifacts { margin: 8px 0 0; }
 .pi-phone-artifact-icon {
   display: grid;
   place-items: center;
