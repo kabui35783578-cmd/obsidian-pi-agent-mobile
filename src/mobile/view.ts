@@ -188,6 +188,7 @@ export class MobileChatView extends ItemView {
   private artifacts?: PhoneArtifactView;
   private artifactActivity = new Map<string, Map<string, MobileArtifactActivity>>();
   private liveArtifactCards?: HTMLElement;
+  private artifactOpening?: HTMLElement;
   private previousRunning?: boolean;
   private shownAttachment?: string;
   constructor(
@@ -395,6 +396,7 @@ export class MobileChatView extends ItemView {
     this.closed = true;
     this.artifacts?.dispose();
     this.artifacts = undefined;
+    this.clearArtifactOpening();
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
@@ -1003,14 +1005,15 @@ export class MobileChatView extends ItemView {
       this.prefetchRevision++;
       this.artifactActivity.clear();
       for (const activity of event.artifacts ?? []) this.rememberArtifactActivity(activity);
-      if (this.conversation && !this.homeMode && !this.settings)
-        this.renderArtifactActivity(this.conversation.id);
       this.streams.clear();
       for (const stream of event.streams ?? [])
         this.streams.set(stream.conversationId, stream);
       const id = this.conversation?.id;
       if (id && !this.homeMode) {
-        if (!this.settings && this.streams.get(id)?.text) this.ensureStreamNode(id);
+        if (!this.settings) {
+          if (this.streams.get(id)?.text) this.ensureStreamNode(id);
+          this.renderArtifactActivity(id);
+        }
         this.dirtyStreams.add(id);
         this.flushStreams();
         void this.refreshInteractions(id);
@@ -1671,6 +1674,7 @@ export class MobileChatView extends ItemView {
       const text = this.streams.get(id)?.text ?? "";
       const entry = this.streamNodes.get(id);
       if (entry?.renderer.isConnected && text !== entry.shown) {
+        if (id === this.conversation?.id && text.trim()) this.clearArtifactOpening();
         entry.shown = text;
         entry.row.hidden = !text;
         entry.renderer.update(text);
@@ -1748,11 +1752,13 @@ export class MobileChatView extends ItemView {
 
   private renderArtifactActivity(id: string) {
     if (this.liveArtifactCards?.dataset.conversationId !== id) {
+      this.clearArtifactOpening();
       this.liveArtifactCards?.remove();
       this.liveArtifactCards = undefined;
     }
     const calls = this.artifactActivity.get(id);
     if (!calls?.size) {
+      this.clearArtifactOpening();
       this.liveArtifactCards?.remove();
       this.liveArtifactCards = undefined;
       return;
@@ -1779,15 +1785,49 @@ export class MobileChatView extends ItemView {
     }
     for (const card of existing.values()) card.remove();
     if (!container.childElementCount) {
+      this.clearArtifactOpening();
       container.remove();
       this.liveArtifactCards = undefined;
-    } else if (container.parentElement !== this.timeline) {
-      const status = this.timeline.querySelector(".pi-phone-result-status");
-      this.timeline.insertBefore(container, status);
-    } else {
-      const status = this.timeline.querySelector(".pi-phone-result-status");
-      if (status && container.nextElementSibling !== status) status.before(container);
+      return;
     }
+    const status = this.timeline.querySelector(".pi-phone-result-status");
+    if (status) {
+      if (container.nextElementSibling !== status) status.before(container);
+    } else if (container.parentElement !== this.timeline) this.timeline.appendChild(container);
+    this.renderArtifactOpening(id, container);
+  }
+
+  private renderArtifactOpening(id: string, before: HTMLElement) {
+    const liveText = this.streams.get(id)?.text;
+    if (liveText?.trim()) {
+      this.clearArtifactOpening();
+      this.ensureStreamNode(id, liveText);
+      return;
+    }
+    const current = this.conversation;
+    const pending = this.pendingSends.get(id);
+    const messages = current?.messages ?? [];
+    const lastUser = messages.findLastIndex((message) => message.role === "user");
+    const hasReply = (!pending || (current && this.confirmedPendingSend(current, pending))) &&
+      messages.slice(lastUser + 1).some((message) => message.role === "assistant" && message.text.trim());
+    if (hasReply) {
+      this.clearArtifactOpening();
+      return;
+    }
+    if (!this.artifactOpening) {
+      this.artifactOpening = this.timeline.createDiv({ cls: "pi-message pi-message-assistant pi-phone-artifact-opening" });
+      this.artifactOpening.createDiv({
+        cls: "pi-message-bubble pi-muted",
+        text: "正在整理草稿…",
+        attr: { role: "status" },
+      });
+    }
+    if (this.artifactOpening.nextElementSibling !== before) before.before(this.artifactOpening);
+  }
+
+  private clearArtifactOpening() {
+    this.artifactOpening?.remove();
+    this.artifactOpening = undefined;
   }
 
   private confirmedPendingSend(c: Conversation, pending: PendingSend) {
@@ -1819,7 +1859,7 @@ export class MobileChatView extends ItemView {
     row.createDiv({ cls: "pi-message-bubble markdown-rendered", text: pending.operation.text });
     const streamRow = this.streamNodes.get(c.id)?.row;
     const status = this.timeline.querySelector(".pi-phone-result-status");
-    (streamRow ?? status)?.before(row);
+    (streamRow ?? this.artifactOpening ?? this.liveArtifactCards ?? status)?.before(row);
     if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
   }
   private async runSlash(text: string) {

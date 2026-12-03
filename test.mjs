@@ -136,4 +136,44 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
   assert.equal(disposed, 1);
   assert.equal(view.streamNodes.has(id), false);
   assert.equal(refreshes, 1, "a committed stage should not request the conversation again");
+
+  const children = [];
+  const card = { before(node) {
+    node.remove();
+    children.splice(children.indexOf(card), 0, node);
+  } };
+  children.push(card);
+  view.timeline.createDiv = ({ cls }) => {
+    const node = {
+      cls,
+      createDiv(options) { this.status = options; },
+      get nextElementSibling() { return children[children.indexOf(this) + 1]; },
+      remove() {
+        const index = children.indexOf(this);
+        if (index >= 0) children.splice(index, 1);
+      },
+    };
+    children.push(node);
+    return node;
+  };
+  view.pendingSends = new Map();
+  view.conversation.messages.push({ role: "user", text: "写一份笔记", at: "later" });
+  view.renderArtifactOpening(id, card);
+  const opening = children[0];
+  assert.equal(opening.status.text, "正在整理草稿…");
+  assert.equal(opening.status.attr.role, "status");
+  assert.equal(children[1], card);
+  view.renderArtifactOpening(id, card);
+  assert.equal(children[0], opening, "metadata updates should not re-create the status bubble");
+
+  view.streams.set(id, { text: "我来整理。", seq: 104 });
+  let paintedText;
+  view.ensureStreamNode = (_, text) => { paintedText = text; };
+  view.renderArtifactOpening(id, card);
+  assert.equal(paintedText, "我来整理。");
+  assert.equal(children.length, 1, "real text replaces the local status");
+  view.streams.delete(id);
+  view.conversation.messages.push({ role: "assistant", text: paintedText, at: "later" });
+  view.renderArtifactOpening(id, card);
+  assert.equal(children.length, 1, "a committed opening should never get a second status bubble");
 });
