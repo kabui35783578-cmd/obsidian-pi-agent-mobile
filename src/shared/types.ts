@@ -70,6 +70,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   contactsOnStartup: true,
 };
 export interface ChatMessage {
+  artifactRefs?: import("./artifacts.ts").ArtifactRef[];
   mobileOperationId?: string;
   kind?: "command" | "delegation" | "progress";
   role: "user" | "assistant" | "system";
@@ -116,6 +117,7 @@ export interface ToolEvent {
   messageIndex?: number;
 }
 export interface Conversation {
+  artifactCards?: import("./mobile-artifacts.ts").MobileArtifactSummary[];
   background?: boolean;
   execution?: unknown;
   id: string;

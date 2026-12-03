@@ -1,3 +1,7 @@
+# 0.3.7 聊天产物
+
+从聊天卡片进入全屏预览，支持查看历史版本、编辑草稿源码和确认保存到电脑库。
+
 # 0.3.6 移动端交互确认卡片与工具标签补全
 
 - 在手机聊天输入框上方新增 `.pi-interaction-dock` 交互卡片区，对接电脑端 `chat.interaction` 推送与 `chat.interactions` / `chat.interaction.resolve` 接口，支持 `ask_user` 选项点选与自由文本回复、`propose_plan` 计划审批/修改/取消以及高危操作和权限申请确认；等待确认期间状态栏显示「等待你确认…」并联动头像等待表情。

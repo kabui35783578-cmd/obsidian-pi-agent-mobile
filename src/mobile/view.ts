@@ -14,6 +14,7 @@ import {
 } from "obsidian";
 import type MobilePlugin from "./main.ts";
 import { PairPhoneModal, renderPhoneSettings } from "./main.ts";
+import { PhoneArtifactView, phoneArtifactCard } from "./phone-artifact.ts";
 import { PhoneSheet } from "./sheet.ts";
 import {
   iconButton,
@@ -77,6 +78,7 @@ function activityIndex(conversation: Conversation & { messageOffset?: number }) 
   );
 }
 interface Outbox {
+  supportsArtifacts?: true;
   command?: boolean;
   operationId: string;
   id: string;
@@ -180,6 +182,7 @@ export class MobileChatView extends ItemView {
   private markdownCache: MarkdownCache;
   private avatars: PhoneAvatars;
   private today?: PhoneToday;
+  private artifacts?: PhoneArtifactView;
   private previousRunning?: boolean;
   private shownAttachment?: string;
   constructor(
@@ -385,6 +388,8 @@ export class MobileChatView extends ItemView {
     this.homePins = this.homeToday = this.homeEmpty = undefined;
     this.avatars.clearChat();
     this.closed = true;
+    this.artifacts?.dispose();
+    this.artifacts = undefined;
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
@@ -941,6 +946,14 @@ export class MobileChatView extends ItemView {
   private onEvent(event: any) {
     if (this.closed) return;
     if (event.type === "tool.event" && this.today?.isOpen) this.today.refresh();
+    if (event.type === "artifact.changed" && event.conversationId === this.conversation?.id && !this.homeMode) {
+      this.artifacts?.invalidate(event.artifactId, event.version, event.at);
+      if (!event.contentOnly) {
+        this.conversationCache.invalidate(event.conversationId);
+        this.queueRefresh();
+      }
+      return;
+    }
     if (event.type === "connection") {
       this.today?.refresh();
       if (this.plugin.client.connected) {
@@ -1255,6 +1268,13 @@ export class MobileChatView extends ItemView {
           retained,
           message.at,
         );
+        if (this.plugin.client.description?.artifactWorkspace && message.artifactRefs?.length) {
+          const cards = row.createDiv({ cls: "pi-phone-artifact-cards" });
+          for (const ref of message.artifactRefs) {
+            const item = c.artifactCards?.find((entry) => entry.id === ref.artifactId);
+            phoneArtifactCard(cards, item, ref.version, () => this.openArtifacts(ref));
+          }
+        }
         if (message.text.trim()) {
           const copy = iconButton(row, "copy", "复制回复", async () => {
             try {
@@ -1795,6 +1815,7 @@ export class MobileChatView extends ItemView {
       attachment: commandText ? undefined : this.attachment,
       image: commandText ? undefined : this.imageAttachment,
       command: Boolean(commandText),
+      ...(this.plugin.client.description?.artifactWorkspace === true ? { supportsArtifacts: true as const } : {}),
     };
     if (
       operation.text.length + (operation.attachment?.text.length ?? 0) >
@@ -1827,6 +1848,7 @@ export class MobileChatView extends ItemView {
           attachment: operation.attachment,
           image: operation.image,
           supportsInteractions: true,
+          supportsArtifacts: operation.supportsArtifacts,
         },
         operation.operationId,
       );
@@ -2328,10 +2350,21 @@ export class MobileChatView extends ItemView {
       day: "numeric",
     });
   }
+  private openArtifacts(entry?: { artifactId: string; version?: number }) {
+    const id = this.conversation?.id;
+    if (!id || !this.plugin.client.description?.artifactWorkspace || this.artifacts) return;
+    this.artifacts = new PhoneArtifactView(
+      this.app, id, (method, params) => this.plugin.client.call(method, params), entry,
+      () => { this.artifacts = undefined; },
+    );
+    this.artifacts.open();
+  }
   private chatMenu() {
     const sheet = new PhoneSheet(this.app, this.agent?.name ?? "聊天操作");
     sheet.action("square-pen", "新聊天", () => void this.newConversation());
     sheet.action("history", "聊天历史与归档", () => this.history());
+    if (this.conversation?.id && this.plugin.client.description?.artifactWorkspace)
+      sheet.action("files", "聊天产物", () => this.openArtifacts());
     sheet.action("contact-round", "助手资料", () => this.profile());
     sheet.action("settings", "设置与电脑连接", () => this.openSettings());
     sheet.open();
