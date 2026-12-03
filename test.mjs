@@ -74,7 +74,7 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
   const { build } = await import("esbuild");
   const output = await build({
     stdin: {
-      contents: 'export { MobileChatView } from "./src/mobile/view.ts";',
+      contents: 'export { MobileChatView, expectsMobileArtifact } from "./src/mobile/view.ts";',
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -90,6 +90,11 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
     require(name) { assert.equal(name, "obsidian"); return api; },
   });
 
+  const { expectsMobileArtifact } = module.exports;
+  for (const text of ["再写一篇关于成吉思汗的", "写一份朱元璋的生平简介", "请帮我生成一张流程图"])
+    assert.equal(expectsMobileArtifact(text), true, text);
+  for (const text of ["成吉思汗是谁？", "怎么写一篇笔记", "/help", "生成一个随机数", "直接修改库中旧笔记", "写一份简介，不用产出物"])
+    assert.equal(expectsMobileArtifact(text), false, text);
   const view = Object.create(module.exports.MobileChatView.prototype);
   const id = "chat";
   let visible = "";
@@ -143,10 +148,11 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
     children.splice(children.indexOf(card), 0, node);
   } };
   children.push(card);
+  view.timeline.querySelector = () => null;
   view.timeline.createDiv = ({ cls }) => {
     const node = {
       cls,
-      createDiv(options) { this.status = options; },
+      createDiv(options) { this.firstElementChild = { textContent: "", attr: options.attr }; },
       get nextElementSibling() { return children[children.indexOf(this) + 1]; },
       remove() {
         const index = children.indexOf(this);
@@ -158,13 +164,14 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
   };
   view.pendingSends = new Map();
   view.conversation.messages.push({ role: "user", text: "写一份笔记", at: "later" });
-  view.renderArtifactOpening(id, card);
+  view.renderArtifactOpening(id, card, true);
   const opening = children[0];
-  assert.equal(opening.status.text, "正在整理草稿…");
-  assert.equal(opening.status.attr.role, "status");
+  assert.equal(opening.firstElementChild.textContent, "正在准备回复…");
+  assert.equal(opening.firstElementChild.attr.role, "status");
   assert.equal(children[1], card);
   view.renderArtifactOpening(id, card);
   assert.equal(children[0], opening, "metadata updates should not re-create the status bubble");
+  assert.equal(opening.firstElementChild.textContent, "正在整理草稿…");
 
   view.streams.set(id, { text: "我来整理。", seq: 104 });
   let paintedText;
