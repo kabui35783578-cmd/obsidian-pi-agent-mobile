@@ -1,4 +1,6 @@
+import { agentPolicy } from "./agent-policy.ts";
 import type { AgentRecord, PluginSettings } from "./types.ts";
+import { normalizeReadSource, type ReadSource } from "./read-sources.ts";
 export interface AgentPermissions {
   files: "folder" | "vault" | "computer";
   read: boolean;
@@ -8,27 +10,111 @@ export interface AgentPermissions {
   skills: boolean;
   mcp: boolean;
   delegate: boolean;
+  autoApprove?: boolean;
+  projectGrants?: true;
+  extraReadEnabled?: boolean;
+  extraReadSources?: ReadSource[];
 }
-export function defaultPermissions(
+export type PermissionPreset = "readonly" | "organize" | "full" | "custom";
+
+export function permissionsForPreset(
+  preset: Exclude<PermissionPreset, "custom">,
   role: AgentRecord["role"],
 ): AgentPermissions {
+  const identity = agentPolicy({ role });
+  if (preset === "readonly") {
+    return {
+      files: identity.coordinator ? "vault" : "folder",
+      read: true,
+      write: false,
+      delete: false,
+      commands: false,
+      skills: true,
+      mcp: false,
+      delegate: identity.permissions.delegate,
+      extraReadEnabled: false,
+      extraReadSources: [],
+    };
+  }
+  if (preset === "organize") {
+    return {
+      files: identity.coordinator ? "vault" : "folder",
+      read: true,
+      write: true,
+      delete: false,
+      commands: false,
+      skills: true,
+      mcp: true,
+      delegate: identity.permissions.delegate,
+      extraReadEnabled: false,
+      extraReadSources: [],
+    };
+  }
   return {
-    files: role === "manager" ? "computer" : "folder",
+    files: "computer",
     read: true,
     write: true,
-    delete: role === "manager",
-    commands: role === "manager",
-    skills: role === "manager",
-    mcp: role === "manager",
-    delegate: role === "manager",
+    delete: true,
+    commands: true,
+    skills: true,
+    mcp: true,
+    delegate: identity.permissions.delegate,
+    extraReadEnabled: false,
+    extraReadSources: [],
+  };
+}
+
+export function presetForPermissions(
+  p: AgentPermissions,
+  agent: Pick<AgentRecord, "role">,
+): PermissionPreset {
+  if (activeReadSources(p).length > 0) return "custom";
+  for (const preset of ["readonly", "organize", "full"] as const) {
+    const target = permissionsForPreset(preset, agent.role);
+    if (
+      p.files === target.files &&
+      p.read === target.read &&
+      p.write === target.write &&
+      p.delete === target.delete &&
+      p.commands === target.commands &&
+      p.skills === target.skills &&
+      p.mcp === target.mcp &&
+      p.delegate === target.delegate
+    )
+      return preset;
+  }
+  return "custom";
+}
+
+export function defaultPermissions(
+  role: AgentRecord["role"],
+  preset?: "organize" | "full",
+): AgentPermissions {
+  if (preset === "organize") return permissionsForPreset("organize", role);
+  const identity = agentPolicy({ role });
+  return {
+    files: identity.defaultFiles,
+    ...identity.permissions,
+    extraReadEnabled: false,
+    extraReadSources: [],
   };
 }
 export function permissionsFor(
   agent: AgentRecord,
-  settings: Pick<PluginSettings, "agentPermissions">,
+  settings: Pick<PluginSettings, "agentPermissions"> &
+    Partial<Pick<PluginSettings, "defaultPermissionPreset">>,
+  includeOnboardingRestriction = true,
 ): AgentPermissions {
-  const defaults = defaultPermissions(agent.role);
+  const identity = agentPolicy(agent);
   const configured = settings.agentPermissions?.[agent.id];
+  const defaults = defaultPermissions(
+    agent.role,
+    !configured &&
+      settings.defaultPermissionPreset === "organize" &&
+      !identity.coordinator
+      ? "organize"
+      : undefined,
+  );
   const value = { ...defaults };
   if (configured && typeof configured === "object") {
     if (["folder", "vault", "computer"].includes(configured.files))
@@ -42,17 +128,45 @@ export function permissionsFor(
       "mcp",
       "delegate",
     ] as const)
-      if (typeof configured[key] === "boolean") value[key] = configured[key];
+      if (typeof configured[key] === "boolean")
+        value[key] = configured[key];
+    if (typeof configured.autoApprove === "boolean")
+      value.autoApprove = configured.autoApprove;
   }
-  if (agent.role === "manager" && value.files === "folder")
-    value.files = "vault";
-  if (agent.role !== "manager") {
+  // Apply the same role ceiling used by tool eligibility and permission controls.
+  if (!(identity.fileScopes as readonly string[]).includes(value.files))
+    value.files = identity.fileScopes[0];
+  for (const key of Object.keys(identity.permissions) as Array<
+    keyof typeof identity.permissions
+  >)
+    if (!identity.permissions[key]) value[key] = false;
+  if (!identity.coordinator) {
+    if (configured?.projectGrants === true) value.projectGrants = true;
+    value.extraReadEnabled = configured?.extraReadEnabled === true;
+    value.extraReadSources = [];
+    for (const source of (Array.isArray(configured?.extraReadSources)
+      ? configured.extraReadSources
+      : []
+    ).slice(0, 100)) {
+      try {
+        const normalized = normalizeReadSource(source);
+        if (
+          !value.extraReadSources.some(
+            (s) =>
+              s.kind === normalized.kind &&
+              s.path.toLowerCase() === normalized.path.toLowerCase(),
+          )
+        )
+          value.extraReadSources.push(normalized);
+      } catch {
+        /* Invalid persisted grants never expand access. */
+      }
+    }
+  }
+  if (includeOnboardingRestriction && !identity.coordinator && agent.onboarding) {
     value.files = "folder";
-    value.delete = false;
-    value.commands = false;
-    value.skills = false;
-    value.mcp = false;
-    value.delegate = false;
+    value.write = value.delete = value.mcp = false;
+    value.extraReadEnabled = false;
   }
   if (
     value.files !== "computer" ||
@@ -62,6 +176,9 @@ export function permissionsFor(
   )
     value.commands = false;
   return value;
+}
+export function activeReadSources(p: AgentPermissions) {
+  return p.files === "folder" && p.read && p.extraReadEnabled ? (p.extraReadSources ?? []) : [];
 }
 export function checkFilePermission(p: AgentPermissions, operation: string) {
   const action = ["list", "search", "read", "tasks"].includes(operation)

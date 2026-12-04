@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { activityState, activitySummary } from './src/shared/work-activity.ts';
 const step=(name,status='completed',taskId='task')=>({name,status,taskId});
 test('summarizes graph searches and note reads like the desktop view',()=>{
@@ -10,4 +11,9 @@ test('distinguishes live, interrupted, stopped, and failed operations',()=>{
  assert.equal(activityState(step('graph_read','running')),'incomplete');
  assert.equal(activityState(step('graph_read','running'),undefined,true),'stopped');
  assert.match(activitySummary([step('graph_query','failed')]),/有操作失败/);
+});
+test('mobile chat view does not mount inline per-reply WorkActivity blocks',()=>{
+ const view=readFileSync('./src/mobile/view.ts','utf8');
+ assert.doesNotMatch(view,/\bWorkActivity\b/);
+ assert.doesNotMatch(view,/\brenderActivity\b/);
 });

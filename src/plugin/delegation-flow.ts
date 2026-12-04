@@ -37,9 +37,8 @@ const stateText = (record: DelegationRecord) =>
   record.status === "queued"
     ? "排队中"
     : record.status === "running"
-      ? record.progress
-        ? toolLabel(record.progress) + "…"
-        : "正在处理…"
+      ? [record.stage, record.progress && toolLabel(record.progress) + "…"]
+        .filter(Boolean).join(" · ") || "正在处理…"
       : record.status === "failed"
         ? "未完成"
         : record.status === "cancelled"
@@ -61,7 +60,7 @@ export class DelegationFlow {
   private foldedPeer: HTMLElement;
   private streamRenderer?: StreamingMarkdownRenderer;
   private streamComponent?: Component;
-  private streamText = "";
+  private hasStreamText = false;
   private life: Component;
   private modal?: DelegationChatModal;
   private disposed = false;
@@ -193,7 +192,7 @@ export class DelegationFlow {
     const problem = active(record) ? "" : record.error || stateText(record);
     this.problem.hidden = !problem;
     this.problem.setText(problem);
-    this.incoming.hidden = !this.streamText;
+    this.incoming.hidden = !this.hasStreamText;
   }
   private disposeStreamRenderer() {
     this.streamRenderer?.dispose();
@@ -205,15 +204,14 @@ export class DelegationFlow {
   }
   stream(text: string) {
     if (!active(this.record) || this.disposed) return;
-    if (this.streamRenderer?.isConnected ? this.streamText === text : !text) return;
     if (!text) {
       this.disposeStreamRenderer();
       this.reply.empty();
-      this.streamText = "";
+      this.hasStreamText = false;
       this.incoming.hidden = true;
       return;
     }
-    this.streamText = text;
+    this.hasStreamText = true;
     this.incoming.hidden = false;
     if (!this.streamRenderer?.isConnected) {
       this.disposeStreamRenderer();
@@ -452,6 +450,12 @@ export class DelegationChatModal {
         )
           this.append(event.delta ?? "");
         else if (
+          event.type === "chat.streamReset" &&
+          event.conversationId === this.record.conversationId
+        ) {
+          this.streamText = "";
+          this.disposeStreamRenderer(true);
+        } else if (
           (event.type === "conversation.changed" &&
             event.id === this.record.conversationId) ||
           (event.type === "delegation.updated" &&

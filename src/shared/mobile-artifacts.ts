@@ -23,4 +23,5 @@ export interface MobileArtifactResponse {
   revision?: MobileArtifactRevision & { content: string };
   writable: boolean;
   folder?: string;
+  canReveal?: boolean;
 }

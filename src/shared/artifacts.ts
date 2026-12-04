@@ -1,4 +1,5 @@
 import { canvasPreview, parseCanvas, type CanvasData } from "./canvas-data.ts";
+import { evaluateExcelWorkbook, formatExcelEvalValue } from "./excel-formula.ts";
 
 export type ArtifactKind =
   | "markdown"
@@ -9,6 +10,12 @@ export type ArtifactKind =
   | "word"
   | "excel"
   | "ppt";
+
+export type OfficeArtifactKind = "word" | "excel" | "ppt";
+
+export function isOfficeArtifactKind(kind: unknown): kind is OfficeArtifactKind {
+  return kind === "word" || kind === "excel" || kind === "ppt";
+}
 
 export type ArtifactGroup = "写作" | "网页" | "办公";
 export type ArtifactStatus = "generating" | "draft" | "saved" | "discarded";
@@ -21,9 +28,12 @@ export interface ArtifactRef {
 export interface ArtifactVersion {
   version: number;
   content: string;
+  /** Desktop metadata projection. Read the selected body before displaying it. */
+  bodyDeferred?: true;
   title?: string;
   at: string;
   messageIndex?: number;
+  awaitingMessage?: true;
   summary?: string;
   savedPath?: string;
   pendingPath?: string | null;
@@ -39,10 +49,18 @@ export interface ArtifactRecord {
   versions: ArtifactVersion[];
   savedPath?: string;
   legacySavedPath?: string;
+  manual?: true;
   suggestedFolder?: string;
   stage?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export function artifactMetadata(record: ArtifactRecord): ArtifactRecord {
+  return {
+    ...record,
+    versions: record.versions.map((version) => ({ ...version, content: "", bodyDeferred: true })),
+  };
 }
 
 export interface ArtifactStreamEvent {
@@ -50,10 +68,12 @@ export interface ArtifactStreamEvent {
   taskId: string;
   toolCallId: string;
   artifactId?: string;
-  kind: ArtifactKind;
+  kind?: ArtifactKind;
   title: string;
   ext: string;
   content: string;
+  /** UTF-16 offset of the incremental Markdown payload. */
+  contentOffset?: number;
   stage?: string;
   done?: boolean;
 }
@@ -217,12 +237,48 @@ export function resolveArtifactSavePath(
   return join(`${safeTitle}-${Date.now()}`);
 }
 
+export interface OfficeDraftImage {
+  data: string;
+  width: number;
+  height: number;
+  alt?: string;
+}
+
+function parseOfficeImage(value: unknown): OfficeDraftImage | undefined {
+  if (!value || typeof value !== "object") return;
+  const { data, width, height, alt } = value as Partial<OfficeDraftImage>;
+  if (typeof data !== "string" || !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(data) ||
+      typeof width !== "number" || !Number.isFinite(width) || width < 1 ||
+      typeof height !== "number" || !Number.isFinite(height) || height < 1) return;
+  return { data, width, height, alt: typeof alt === "string" ? alt : undefined };
+}
+
+export type WordBlock =
+  | { type: "paragraph"; text: string }
+  | { type: "bullets"; items: string[] }
+  | { type: "numbered"; items: string[] }
+  | { type: "table"; headers: string[]; rows: string[][] }
+  | { type: "image"; image: OfficeDraftImage };
+
 export interface WordSection {
+  blocks?: WordBlock[];
+  image?: OfficeDraftImage;
   heading?: string;
   paragraphs?: string[];
   bullets?: string[];
   numbered?: string[];
   table?: { headers: string[]; rows: string[][] };
+}
+
+export function wordSectionBlocks(section: WordSection): WordBlock[] {
+  if (Array.isArray(section.blocks)) return section.blocks;
+  const blocks: WordBlock[] = [];
+  for (const text of section.paragraphs ?? []) blocks.push({ type: "paragraph", text });
+  if (section.bullets?.length) blocks.push({ type: "bullets", items: section.bullets });
+  if (section.numbered?.length) blocks.push({ type: "numbered", items: section.numbered });
+  if (section.table) blocks.push({ type: "table", headers: section.table.headers, rows: section.table.rows });
+  if (section.image) blocks.push({ type: "image", image: section.image });
+  return blocks;
 }
 
 export interface WordDocumentData {
@@ -242,6 +298,7 @@ export interface ExcelWorkbookData {
 }
 
 export interface PptSlideData {
+  image?: OfficeDraftImage;
   layout?: "cover" | "kpi" | "bars" | "list" | "content";
   kicker?: string;
   title: string;
@@ -257,12 +314,16 @@ export interface PptDeckData {
   slides: PptSlideData[];
 }
 
-function tryParseJsonObject(content: string): any | undefined {
+function stripJsonFence(content: string): string {
   const trimmed = content.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return "";
   const fenced = trimmed.match(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  if (!candidate.startsWith("{") && !candidate.startsWith("[")) return undefined;
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function tryParseJsonObject(content: string): any | undefined {
+  const candidate = stripJsonFence(content);
+  if (!candidate || (!candidate.startsWith("{") && !candidate.startsWith("["))) return undefined;
   try {
     return JSON.parse(candidate);
   } catch {
@@ -281,13 +342,25 @@ function parseMarkdownTableBlock(lines: string[]): { headers: string[]; rows: st
       .map((cell) => cell.trim());
   const headers = splitRow(clean[0]);
   const sep = splitRow(clean[1]);
-  if (!headers.length || !sep.every((c) => /^:?-{2,}:?$/.test(c))) return undefined;
+  if (!headers.length || sep.length !== headers.length || !sep.every((c) => /^:?-{2,}:?$/.test(c))) return undefined;
   const rows = clean.slice(2).map((line) => {
     const cells = splitRow(line);
     while (cells.length < headers.length) cells.push("");
     return cells.slice(0, headers.length);
   });
   return { headers, rows };
+}
+
+function parseWordTable(raw: unknown): { headers: string[]; rows: string[][] } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as { headers?: unknown; rows?: unknown };
+  if (!Array.isArray(obj.headers) || !Array.isArray(obj.rows)) return undefined;
+  return {
+    headers: obj.headers.map((h: unknown) => String(h ?? "")),
+    rows: obj.rows.map((r: unknown) =>
+      Array.isArray(r) ? r.map((c: unknown) => String(c ?? "")) : [String(r ?? "")],
+    ),
+  };
 }
 
 /** Parse structured Word JSON or fall back gracefully to Markdown sections/tables. */
@@ -299,6 +372,31 @@ export function parseWordDraft(content: string, fallbackTitle = "未命名文档
       .map((s: Record<string, any>) => {
         const sec: WordSection = {};
         if (typeof s.heading === "string" && s.heading.trim()) sec.heading = s.heading.trim();
+        if (Array.isArray(s.blocks)) {
+          const blocks: WordBlock[] = [];
+          for (const raw of s.blocks) {
+            if (!raw || typeof raw !== "object") continue;
+            const b = raw as Record<string, any>;
+            if (b.type === "paragraph" && typeof b.text === "string" && b.text.trim()) {
+              blocks.push({ type: "paragraph", text: b.text.trim() });
+            } else if (b.type === "bullets" && Array.isArray(b.items)) {
+              const items = b.items.map((x: unknown) => String(x ?? "").trim()).filter(Boolean);
+              if (items.length) blocks.push({ type: "bullets", items });
+            } else if (b.type === "numbered" && Array.isArray(b.items)) {
+              const items = b.items.map((x: unknown) => String(x ?? "").trim()).filter(Boolean);
+              if (items.length) blocks.push({ type: "numbered", items });
+            } else if (b.type === "table") {
+              const tbl = parseWordTable(b);
+              if (tbl) blocks.push({ type: "table", ...tbl });
+            } else if (b.type === "image") {
+              const img = parseOfficeImage(b.image);
+              if (img) blocks.push({ type: "image", image: img });
+            }
+          }
+          if (blocks.length) sec.blocks = blocks;
+        }
+        const image = parseOfficeImage(s.image);
+        if (image) sec.image = image;
         if (Array.isArray(s.paragraphs)) {
           const p = s.paragraphs.map((x: unknown) => String(x ?? "").trim()).filter(Boolean);
           if (p.length) sec.paragraphs = p;
@@ -311,14 +409,8 @@ export function parseWordDraft(content: string, fallbackTitle = "未命名文档
           const n = s.numbered.map((x: unknown) => String(x ?? "").trim()).filter(Boolean);
           if (n.length) sec.numbered = n;
         }
-        if (s.table && typeof s.table === "object" && Array.isArray(s.table.headers) && Array.isArray(s.table.rows)) {
-          sec.table = {
-            headers: s.table.headers.map((h: unknown) => String(h ?? "")),
-            rows: s.table.rows.map((r: unknown) =>
-              Array.isArray(r) ? r.map((c: unknown) => String(c ?? "")) : [String(r ?? "")],
-            ),
-          };
-        }
+        const tbl = parseWordTable(s.table);
+        if (tbl) sec.table = tbl;
         return sec;
       });
     return {
@@ -328,15 +420,17 @@ export function parseWordDraft(content: string, fallbackTitle = "未命名文档
     };
   }
 
-  // Fallback: parse Markdown lines into WordDocumentData.
+  // Fallback: parse Markdown lines into WordDocumentData while preserving block order.
   const lines = String(content ?? "").replace(/\r\n/g, "\n").split("\n");
   let title = fallbackTitle;
   let subtitle: string | undefined;
   const sections: WordSection[] = [];
   let current: WordSection = {};
+  const ensureBlocks = () => (current.blocks ??= []);
   const flush = () => {
     if (
       current.heading ||
+      current.blocks?.length ||
       current.paragraphs?.length ||
       current.bullets?.length ||
       current.numbered?.length ||
@@ -353,7 +447,7 @@ export function parseWordDraft(content: string, fallbackTitle = "未命名文档
       i++;
       continue;
     }
-    if (line.startsWith("# ") && !sections.length && !current.heading && title === fallbackTitle) {
+    if (line.startsWith("# ") && !sections.length && !current.heading && !current.blocks?.length && title === fallbackTitle) {
       title = line.slice(2).trim() || fallbackTitle;
       i++;
       if (lines[i]?.trim().startsWith("> ")) {
@@ -362,36 +456,49 @@ export function parseWordDraft(content: string, fallbackTitle = "未命名文档
       }
       continue;
     }
-    if (/^#{2,4}\s+/.test(line)) {
+    if (/^#{1,6}\s+/.test(line)) {
       flush();
-      current.heading = line.replace(/^#{2,4}\s+/, "").trim();
+      current.heading = line.replace(/^#{1,6}\s+/, "").trim();
       i++;
       continue;
     }
-    if (line.startsWith("|") && lines[i + 1]?.trim().startsWith("|")) {
+    if (line.includes("|") && lines[i + 1]?.includes("|")) {
       const tableLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith("|")) {
-        tableLines.push(lines[i]);
-        i++;
+      let j = i;
+      while (j < lines.length && lines[j].trim().includes("|")) {
+        tableLines.push(lines[j]);
+        j++;
       }
       const tbl = parseMarkdownTableBlock(tableLines);
       if (tbl) {
-        if (current.table) flush();
-        current.table = tbl;
+        ensureBlocks().push({ type: "table", headers: tbl.headers, rows: tbl.rows });
+        current.table ??= tbl;
+        i = j;
         continue;
       }
     }
     if (/^[-*+]\s+/.test(line)) {
-      (current.bullets ??= []).push(line.replace(/^[-*+]\s+/, "").trim());
+      const item = line.replace(/^[-*+]\s+/, "").trim();
+      (current.bullets ??= []).push(item);
+      const blocks = ensureBlocks();
+      const last = blocks.at(-1);
+      if (last?.type === "bullets") last.items.push(item);
+      else blocks.push({ type: "bullets", items: [item] });
       i++;
       continue;
     }
     if (/^\d+[.)]\s+/.test(line)) {
-      (current.numbered ??= []).push(line.replace(/^\d+[.)]\s+/, "").trim());
+      const item = line.replace(/^\d+[.)]\s+/, "").trim();
+      (current.numbered ??= []).push(item);
+      const blocks = ensureBlocks();
+      const last = blocks.at(-1);
+      if (last?.type === "numbered") last.items.push(item);
+      else blocks.push({ type: "numbered", items: [item] });
       i++;
       continue;
     }
     (current.paragraphs ??= []).push(line);
+    ensureBlocks().push({ type: "paragraph", text: line });
     i++;
   }
   flush();
@@ -487,6 +594,29 @@ function sanitizeSheetName(name: unknown, index: number): string {
   return cleaned || `Sheet${index + 1}`;
 }
 
+function promoteRowFormulas(
+  rows: ExcelSheetData["rows"],
+  existing?: Record<string, string>,
+): Record<string, string> | undefined {
+  const formulas: Record<string, string> = { ...(existing ?? {}) };
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (!Array.isArray(row)) continue;
+    for (let c = 0; c < row.length; c++) {
+      const val = row[c];
+      if (typeof val !== "string" || !val.startsWith("=")) continue;
+      const body = val.slice(1).trim();
+      if (!body) continue;
+      if (r >= EXCEL_MAX_ROWS || c >= EXCEL_MAX_COLUMNS) continue;
+      const ref = `${excelColName(c)}${r + 1}`;
+      formulas[ref] ??= val.trim();
+      row[c] = null;
+    }
+    while (row.length && row.at(-1) === null) row.pop();
+  }
+  return Object.keys(formulas).length ? formulas : undefined;
+}
+
 /** Parse structured Excel JSON, Markdown table, or CSV into workbook sheets. */
 export function parseExcelDraft(content: string, fallbackTitle = "Sheet1"): ExcelWorkbookData {
   const parsed = tryParseJsonObject(content);
@@ -513,15 +643,16 @@ export function parseExcelDraft(content: string, fallbackTitle = "Sheet1"): Exce
               Array.isArray(r) ? r.map(jsonCell) : [jsonCell(r)],
             )
           : [[]];
-        const formulas: Record<string, string> | undefined =
+        const explicitFormulas: Record<string, string> | undefined =
           s?.formulas && typeof s.formulas === "object" && !Array.isArray(s.formulas)
             ? Object.fromEntries(
                 Object.entries(s.formulas)
-                  .filter(([k, v]) => excelCellPosition(k) && typeof v === "string")
-                  .map(([k, v]) => [k.toUpperCase(), String(v)]),
+                  .filter(([k, v]) => excelCellPosition(k) && typeof v === "string" && v.replace(/^=/, "").trim().length > 0)
+                  .map(([k, v]) => [k.toUpperCase(), String(v).trim()]),
               )
             : undefined;
-        return { name, rows: rows.length ? rows : [[]], ...(formulas && Object.keys(formulas).length ? { formulas } : {}) };
+        const formulas = promoteRowFormulas(rows, explicitFormulas);
+        return { name, rows: rows.length ? rows : [[]], ...(formulas ? { formulas } : {}) };
       });
       return { sheets };
     }
@@ -531,11 +662,14 @@ export function parseExcelDraft(content: string, fallbackTitle = "Sheet1"): Exce
   const lines = String(content ?? "").replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim());
   const mdTbl = lines[0]?.includes("|") ? parseMarkdownTableBlock(lines) : undefined;
   if (mdTbl) {
+    const rows: ExcelSheetData["rows"] = [mdTbl.headers, ...mdTbl.rows.map((r) => r.map(textCell))];
+    const formulas = promoteRowFormulas(rows);
     return {
       sheets: [
         {
           name: sanitizeSheetName(fallbackTitle, 0),
-          rows: [mdTbl.headers, ...mdTbl.rows.map((r) => r.map(textCell))],
+          rows,
+          ...(formulas ? { formulas } : {}),
         },
       ],
     };
@@ -543,11 +677,13 @@ export function parseExcelDraft(content: string, fallbackTitle = "Sheet1"): Exce
 
   // CSV / TSV fallback.
   const rows = parseDelimitedRows(String(content ?? "").replace(/^\uFEFF/, ""));
+  const formulas = promoteRowFormulas(rows);
   return {
     sheets: [
       {
         name: sanitizeSheetName(fallbackTitle, 0),
         rows: rows.length ? rows : [[""]],
+        ...(formulas ? { formulas } : {}),
       },
     ],
   };
@@ -574,7 +710,9 @@ export function parsePptDraft(content: string, fallbackTitle = "演示文稿"): 
                 : Array.isArray(s.bullets) && s.bullets.length
                   ? "list"
                   : "content";
+        const image = parseOfficeImage(s.image);
         return {
+          ...(image ? { image } : {}),
           layout,
           kicker: typeof s.kicker === "string" ? s.kicker.trim() : undefined,
           title: typeof s.title === "string" && s.title.trim() ? s.title.trim() : idx === 0 ? fallbackTitle : `第 ${idx + 1} 页`,
@@ -604,18 +742,28 @@ export function parsePptDraft(content: string, fallbackTitle = "演示文稿"): 
   // Fallback: `---` separated Markdown slides.
   const chunks = String(content ?? "")
     .replace(/\r\n/g, "\n")
-    .split(/\n---+\n/)
+    .split(/\r?\n[ \t]*---+[ \t]*\r?\n/)
     .map((c) => c.trim())
     .filter(Boolean);
   const slides: PptSlideData[] = (chunks.length ? chunks : [fallbackTitle]).map((chunk, idx) => {
     const lines = chunk.split("\n").map((l) => l.trim()).filter(Boolean);
     let title = idx === 0 ? fallbackTitle : `第 ${idx + 1} 页`;
+    let hasTitle = false;
+    let subtitle: string | undefined;
     const bullets: string[] = [];
     const paragraphs: string[] = [];
     let ordered = false;
     for (const line of lines) {
-      if (/^#{1,3}\s+/.test(line) && (idx > 0 || title === fallbackTitle)) {
-        title = line.replace(/^#{1,3}\s+/, "").trim();
+      if (/^#{1,3}\s+/.test(line)) {
+        const headingText = line.replace(/^#{1,3}\s+/, "").trim();
+        if (!hasTitle) {
+          title = headingText || title;
+          hasTitle = true;
+        } else if (!subtitle) {
+          subtitle = headingText;
+        } else {
+          paragraphs.push(headingText);
+        }
       } else if (/^[-*+]\s+/.test(line)) {
         bullets.push(line.replace(/^[-*+]\s+/, "").trim());
       } else if (/^\d+[.)]\s+/.test(line)) {
@@ -625,13 +773,16 @@ export function parsePptDraft(content: string, fallbackTitle = "演示文稿"): 
         paragraphs.push(line);
       }
     }
+    const isCover = idx === 0 && !bullets.length;
+    const coverSubtitle = isCover ? (subtitle ?? paragraphs[0]) : subtitle;
+    const bodyParagraphs = isCover ? (subtitle ? paragraphs : paragraphs.slice(1)) : paragraphs;
     return {
-      layout: idx === 0 && !bullets.length ? "cover" : bullets.length ? "list" : "content",
+      layout: isCover ? "cover" : bullets.length ? "list" : "content",
       title,
-      subtitle: idx === 0 ? paragraphs[0] : undefined,
+      ...(coverSubtitle ? { subtitle: coverSubtitle } : {}),
       ordered,
       ...(bullets.length ? { bullets } : {}),
-      ...(paragraphs.length && idx > 0 ? { paragraphs } : {}),
+      ...(bodyParagraphs.length ? { paragraphs: bodyParagraphs } : {}),
     };
   });
   return { slides };
@@ -667,6 +818,31 @@ export function normalizeArtifactContent(kind: ArtifactKind, content: string, _t
       throw Error("SVG 内容必须包含 <svg> 根元素");
     }
     return content;
+  }
+  if (isOfficeArtifactKind(kind)) {
+    const candidate = stripJsonFence(content);
+    if (candidate.startsWith("{") || candidate.startsWith("[")) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(candidate);
+      } catch {
+        throw Error("办公草稿 JSON 格式无效，请检查括号与引号后重新生成");
+      }
+      if (kind === "word") {
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray((parsed as any).sections)) {
+          throw Error("Word 草稿 JSON 需包含 sections 数组");
+        }
+      } else if (kind === "excel") {
+        if (!parsed || typeof parsed !== "object" || (!Array.isArray(parsed) && !Array.isArray((parsed as any).sheets) && !Array.isArray((parsed as any).rows))) {
+          throw Error("Excel 草稿 JSON 需为数组或包含 sheets / rows 数组的对象");
+        }
+      } else if (kind === "ppt") {
+        if (!parsed || typeof parsed !== "object" || (!Array.isArray(parsed) && !Array.isArray((parsed as any).slides))) {
+          throw Error("PPT 草稿 JSON 需为数组或包含 slides 数组的对象");
+        }
+      }
+    }
+    if (kind === "excel") parseExcelDraft(content);
   }
   return content;
 }
@@ -777,12 +953,111 @@ export function artifactOfficePreview(kind: "word", content: string, title: stri
 export function artifactOfficePreview(kind: "excel", content: string, title: string): ExcelWorkbookData;
 export function artifactOfficePreview(kind: "ppt", content: string, title: string): PptDeckData;
 export function artifactOfficePreview(kind: "word" | "excel" | "ppt", content: string, title: string) {
-  return (kind === "word" ? wordPreview : kind === "excel" ? excelPreview : pptPreview)(content, title);
+  const parsed = (kind === "word" ? wordPreview : kind === "excel" ? excelPreview : pptPreview)(content, title);
+  return structuredClone(parsed);
+}
+
+/** Format an office artifact as readable plain text / TSV without raw JSON or base64 blobs. */
+export function formatOfficeAsPlainText(
+  kind: OfficeArtifactKind,
+  content: string,
+  title: string,
+  opts?: { excelSheet?: number },
+): string {
+  if (kind === "word") {
+    const doc = parseWordDraft(content, title);
+    const out: string[] = [`# ${doc.title || title}`];
+    if (doc.subtitle) out.push(doc.subtitle);
+    for (const sec of doc.sections) {
+      out.push("");
+      if (sec.heading) out.push(`## ${sec.heading}`);
+      for (const block of wordSectionBlocks(sec)) {
+        if (block.type === "paragraph") {
+          if (block.text) out.push(block.text);
+        } else if (block.type === "bullets") {
+          for (const item of block.items) out.push(`- ${item}`);
+        } else if (block.type === "numbered") {
+          block.items.forEach((item, idx) => out.push(`${idx + 1}. ${item}`));
+        } else if (block.type === "table") {
+          const width = Math.max(1, block.headers.length, ...block.rows.map((r) => r.length));
+          const pad = (cells: string[]) =>
+            `| ${Array.from({ length: width }, (_, i) => (cells[i] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`;
+          out.push(pad(block.headers));
+          out.push(`| ${Array.from({ length: width }, () => "---").join(" | ")} |`);
+          for (const row of block.rows) out.push(pad(row));
+        } else if (block.type === "image") {
+          out.push(`[图片: ${block.image.alt || "图片"}]`);
+        }
+      }
+    }
+    return out.join("\n").trim();
+  }
+
+  if (kind === "excel") {
+    const book = parseExcelDraft(content, title);
+    const evaluated = evaluateExcelWorkbook(book);
+    const sheetIdx = Math.max(0, Math.min(book.sheets.length - 1, opts?.excelSheet ?? 0));
+    const sheet = book.sheets[sheetIdx];
+    const evalMap = evaluated.get(sheetIdx);
+    let maxRow = sheet.rows.length;
+    let maxCol = 0;
+    for (const row of sheet.rows) maxCol = Math.max(maxCol, row.length);
+    for (const ref of Object.keys(sheet.formulas ?? {})) {
+      const pos = excelCellPosition(ref);
+      if (!pos) continue;
+      maxRow = Math.max(maxRow, pos.row + 1);
+      maxCol = Math.max(maxCol, pos.column + 1);
+    }
+    const lines: string[] = [];
+    for (let r = 0; r < maxRow; r++) {
+      const row = sheet.rows[r] ?? [];
+      const cells: string[] = [];
+      for (let c = 0; c < maxCol; c++) {
+        const ref = `${excelColName(c)}${r + 1}`;
+        const ev = evalMap?.get(ref);
+        if (ev !== undefined) {
+          cells.push(formatExcelEvalValue(ev));
+        } else if (sheet.formulas?.[ref]) {
+          const rawVal = row[c];
+          cells.push(rawVal !== null && rawVal !== undefined && rawVal !== "" ? String(rawVal) : sheet.formulas[ref]);
+        } else {
+          cells.push(String(row[c] ?? ""));
+        }
+      }
+      lines.push(cells.join("\t"));
+    }
+    return lines.join("\n");
+  }
+
+  const deck = parsePptDraft(content, title);
+  return deck.slides
+    .map((slide, idx) => {
+      const lines: string[] = [`第 ${idx + 1} 页：${slide.title}`];
+      if (slide.kicker) lines.push(slide.kicker);
+      if (slide.subtitle) lines.push(slide.subtitle);
+      if (slide.kpis?.length) {
+        lines.push(...slide.kpis.map((k) => `${k.label}：${k.value}`));
+      }
+      if (slide.bars?.length) {
+        lines.push(...slide.bars.map((b) => `${b.label}：${b.text ?? `${b.value}%`}`));
+      }
+      if (slide.bullets?.length) {
+        slide.bullets.forEach((b, i) => lines.push(slide.ordered ? `${i + 1}. ${b}` : `- ${b}`));
+      }
+      if (slide.paragraphs?.length) lines.push(...slide.paragraphs);
+      if (slide.image) lines.push(`[图片: ${slide.image.alt || "图片"}]`);
+      return lines.join("\n");
+    })
+    .join("\n\n---\n\n");
+}
+
+export function artifactMarkdownNeedsWholeDocument(source: string): boolean {
+  return /^\s*\[(?:[^\]\n]+)\]:/m.test(source) || /^\s*<(?:[A-Za-z!/?])/m.test(source);
 }
 
 /** Keep headings with their sections. References and HTML can connect distant blocks. */
 export function splitArtifactStreamSections(source: string): string[] {
-  if (/^\s*\[(?:[^\]\n]+)\]:/m.test(source) || /^\s*<(?:[A-Za-z!/?])/m.test(source)) return [source];
+  if (artifactMarkdownNeedsWholeDocument(source)) return [source];
   const result: string[] = [];
   let fence: string | undefined;
   let start = 0;

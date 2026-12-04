@@ -732,9 +732,9 @@ export class EmotionBallEngine {
     return true;
   }
 
-  setGaze(nx: number, ny: number): this {
-    this._gaze.tx = clamp(nx, -1, 1) * 24;
-    this._gaze.ty = clamp(ny, -1, 1) * 15;
+  setGaze(nx: number, ny: number, range = { x: 24, y: 15 }): this {
+    this._gaze.tx = clamp(nx, -1, 1) * range.x;
+    this._gaze.ty = clamp(ny, -1, 1) * range.y;
     return this;
   }
 
@@ -968,7 +968,7 @@ export class EmotionBallEngine {
     pose.left.ring = this._ringCur[0];
     pose.right.ring = this._ringCur[1];
 
-    const k = 1 - Math.exp(-5.66 * dt);
+    const k = 1 - Math.exp(-12 * dt);
     const gx = def.gaze !== false ? this._gaze.tx : 0;
     const gy = def.gaze !== false ? this._gaze.ty : 0;
     this._gaze.x += (gx - this._gaze.x) * k;

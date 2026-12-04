@@ -31,7 +31,10 @@ export function renderInteractionCard(
   };
 
   const head = card.createDiv({ cls: "pi-interaction-head" });
-  const iconEl = head.createSpan({ cls: "pi-interaction-icon" });
+  const iconEl = head.createSpan({
+    cls: "pi-interaction-icon",
+    attr: { "aria-hidden": "true" },
+  });
   setIcon(
     iconEl,
     request.kind === "approval"
@@ -63,6 +66,39 @@ export function renderInteractionCard(
     text: request.title,
   });
 
+  const buildReplyBar = (
+    placeholder: string,
+    onSubmit: (value: string) => void,
+  ) => {
+    const replyRow = card.createDiv({ cls: "pi-interaction-reply" });
+    const input = replyRow.createEl("input", {
+      cls: "pi-interaction-input",
+      attr: { type: "text", placeholder, "aria-label": placeholder },
+    });
+    const sendBtn = replyRow.createEl("button", {
+      cls: "pi-interaction-send is-primary is-empty",
+      text: "发送",
+      attr: { type: "button" },
+    });
+    const syncEmpty = () => {
+      sendBtn.toggleClass("is-empty", !input.value.trim());
+    };
+    const submit = () => {
+      const value = input.value.trim();
+      if (!value) return;
+      onSubmit(value);
+    };
+    input.addEventListener("input", syncEmpty);
+    sendBtn.addEventListener("click", submit);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        submit();
+      }
+    });
+    return { replyRow, input };
+  };
+
   if (request.kind === "approval") {
     if (request.detail) {
       card.createEl("pre", {
@@ -81,7 +117,7 @@ export function renderInteractionCard(
     const actions = card.createDiv({ cls: "pi-interaction-actions" });
     if (request.grantMissingPermission) {
       const approveBtn = actions.createEl("button", {
-        cls: "mod-cta",
+        cls: "is-primary",
         text: "允许并开启权限",
         attr: { type: "button" },
       });
@@ -89,6 +125,7 @@ export function renderInteractionCard(
         finish({ kind: "approval", decision: "allow_always" }),
       );
       const denyBtn = actions.createEl("button", {
+        cls: "is-quiet",
         text: "拒绝",
         attr: { type: "button" },
       });
@@ -99,7 +136,7 @@ export function renderInteractionCard(
     }
 
     const onceBtn = actions.createEl("button", {
-      cls: "mod-cta",
+      cls: "is-primary",
       text: "允许这一次",
       attr: { type: "button" },
     });
@@ -142,21 +179,34 @@ export function renderInteractionCard(
     });
     if (request.options?.length) {
       const optionsEl = card.createDiv({ cls: "pi-interaction-options" });
-      for (const option of request.options) {
+      request.options.forEach((option, index) => {
         const optionBtn = optionsEl.createEl("button", {
           cls: "pi-interaction-option",
           attr: { type: "button" },
         });
         optionBtn.createSpan({
+          cls: "pi-interaction-option-index",
+          text: String(index + 1),
+          attr: { "aria-hidden": "true" },
+        });
+        const mainEl = optionBtn.createSpan({
+          cls: "pi-interaction-option-main",
+        });
+        mainEl.createSpan({
           cls: "pi-interaction-option-label",
           text: option.label,
         });
         if (option.description) {
-          optionBtn.createSpan({
+          mainEl.createSpan({
             cls: "pi-interaction-option-desc",
             text: option.description,
           });
         }
+        const arrowEl = optionBtn.createSpan({
+          cls: "pi-interaction-option-arrow",
+          attr: { "aria-hidden": "true" },
+        });
+        setIcon(arrowEl, "chevron-right");
         optionBtn.addEventListener("click", () =>
           finish({
             kind: "ask",
@@ -164,31 +214,12 @@ export function renderInteractionCard(
             selectedOptionId: option.id,
           }),
         );
-      }
+      });
     }
     if (request.allowFreeText !== false) {
-      const replyRow = card.createDiv({ cls: "pi-interaction-reply" });
-      const input = replyRow.createEl("input", {
-        cls: "pi-interaction-input",
-        attr: { type: "text", placeholder: "或输入你的回答…" },
-      });
-      const sendBtn = replyRow.createEl("button", {
-        cls: "mod-cta",
-        text: "发送回答",
-        attr: { type: "button" },
-      });
-      const submitText = () => {
-        const value = input.value.trim();
-        if (!value) return;
-        finish({ kind: "ask", answer: value });
-      };
-      sendBtn.addEventListener("click", submitText);
-      input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.isComposing) {
-          event.preventDefault();
-          submitText();
-        }
-      });
+      buildReplyBar("或输入你的回答…", (value) =>
+        finish({ kind: "ask", answer: value }),
+      );
     }
     return card;
   }
@@ -210,33 +241,15 @@ export function renderInteractionCard(
     const risksEl = card.createDiv({ cls: "pi-interaction-note" });
     risksEl.setText("注意事项：" + request.risks.join("；"));
   }
-  const reviseRow = card.createDiv({ cls: "pi-interaction-reply" });
+  const { replyRow: reviseRow, input: reviseInput } = buildReplyBar(
+    "输入希望修改计划的意见…",
+    (note) => finish({ kind: "plan", decision: "revise", note }),
+  );
   reviseRow.hidden = true;
-  const reviseInput = reviseRow.createEl("input", {
-    cls: "pi-interaction-input",
-    attr: { type: "text", placeholder: "输入希望修改计划的意见…" },
-  });
-  const reviseSendBtn = reviseRow.createEl("button", {
-    cls: "mod-cta",
-    text: "发送修改意见",
-    attr: { type: "button" },
-  });
-  const submitRevision = () => {
-    const note = reviseInput.value.trim();
-    if (!note) return;
-    finish({ kind: "plan", decision: "revise", note });
-  };
-  reviseSendBtn.addEventListener("click", submitRevision);
-  reviseInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.isComposing) {
-      event.preventDefault();
-      submitRevision();
-    }
-  });
 
   const actions = card.createDiv({ cls: "pi-interaction-actions" });
   const approveBtn = actions.createEl("button", {
-    cls: "mod-cta",
+    cls: "is-primary",
     text: "批准并开始执行",
     attr: { type: "button" },
   });

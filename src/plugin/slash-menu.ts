@@ -1,4 +1,4 @@
-import { Component } from "obsidian";
+import { Component, setIcon } from "obsidian";
 import { commandMatches } from "../shared/slash-commands.ts";
 
 export interface CommandChoice {
@@ -6,6 +6,8 @@ export interface CommandChoice {
   label: string;
   description?: string;
   current?: boolean;
+  group?: string;
+  icon?: string;
 }
 /** One composer-anchored palette for commands, parameters and read-only output. */
 export class SlashMenu extends Component {
@@ -21,10 +23,13 @@ export class SlashMenu extends Component {
   private rejectChoice?: (error: unknown) => void;
   private search?: HTMLInputElement;
   private pickRow?: (value: string) => void;
+  private skills?: CommandChoice[];
+  private skillsPending?: Promise<CommandChoice[]>;
   constructor(
     parent: HTMLElement,
     private input: HTMLTextAreaElement,
     choose: (text: string) => void,
+    private loadSkills?: () => Promise<CommandChoice[]>,
   ) {
     super();
     this.el = parent.createDiv({
@@ -124,7 +129,9 @@ export class SlashMenu extends Component {
           (event.key === "ArrowDown" ? 1 : this.rows.length - 1)) %
         this.rows.length;
       this.paintSelection();
-      this.list.children[this.selected]?.scrollIntoView({ block: "nearest" });
+      this.list
+        .querySelectorAll("[data-command-index]")
+        [this.selected]?.scrollIntoView({ block: "nearest" });
     }
   }
   private pick(index: number, choose: (text: string) => void) {
@@ -139,18 +146,68 @@ export class SlashMenu extends Component {
     this.close();
     if (this.input.value !== this.dismissed) this.dismissed = "";
     if (this.input.value === this.dismissed) return;
+    if (!/^\/[^\s]*$/.test(this.input.value)) return;
     const matches = commandMatches(this.input.value);
-    if (!matches.length) return;
     this.mode = "commands";
     this.selected = 0;
-    this.rows = matches.map((c) => ({
-      value: "/" + c.name,
-      label: "/" + c.name,
-      description: c.label,
-    }));
+    const icons: Record<string, string> = {
+      open: "file-text",
+      new: "plus",
+      status: "activity",
+      history: "history",
+      resume: "history",
+      continue: "play",
+      model: "box",
+      thinking: "brain",
+      compact: "minimize-2",
+      session: "info",
+      name: "pencil",
+      copy: "copy",
+      stop: "square",
+      tasks: "list-todo",
+      settings: "settings",
+      help: "circle-help",
+      pi: "plug",
+    };
+    this.rows = matches
+      .filter((c) => !this.loadSkills || c.name !== "skills")
+      .map((c) => ({
+        value: "/" + c.name,
+        label: c.label,
+        description: "/" + c.name + " · " + c.description,
+        icon: icons[c.name] ?? "sparkles",
+      }));
+    const query = this.input.value.slice(1).toLocaleLowerCase();
+    this.rows.push(
+      ...(this.skills ?? [])
+        .filter(
+          (s) =>
+            query === "skills" ||
+            (s.label + " " + (s.description ?? "") + " " + s.value)
+              .toLocaleLowerCase()
+              .includes(query),
+        )
+        .map((s) => ({ ...s, group: "技能", icon: "box" })),
+    );
     this.shell("命令", false);
     this.renderRows();
     this.footer("↑↓ 选择 · Enter 执行 · Tab 补全");
+    if (this.loadSkills && !this.skills && !this.skillsPending) {
+      const revision = this.revision;
+      this.skillsPending = this.loadSkills();
+      void this.skillsPending
+        .then((values) => {
+          this.skills = values;
+          if (!this.el.hidden && this.mode === "commands") this.update();
+        })
+        .catch(() => {
+          if (revision === this.revision && !this.el.hidden)
+            this.footer("技能暂时无法读取，可重新打开重试。");
+        })
+        .finally(() => {
+          this.skillsPending = undefined;
+        });
+    }
   }
   private shell(title: string, back = true) {
     this.el.empty();
@@ -190,10 +247,13 @@ export class SlashMenu extends Component {
     this.el.createDiv({ cls: "pi-slash-footer", text });
   }
   private paintSelection() {
-    [...this.list.children].forEach((row, index) =>
-      row.setAttribute("aria-selected", String(index === this.selected)),
+    [...this.list.querySelectorAll("[data-command-index]")].forEach(
+      (row, index) =>
+        row.setAttribute("aria-selected", String(index === this.selected)),
     );
-    const row = this.list.children[this.selected];
+    const row = this.list.querySelectorAll("[data-command-index]")[
+      this.selected
+    ];
     if (row)
       (this.search ?? this.input).setAttribute("aria-activedescendant", row.id);
     else (this.search ?? this.input).removeAttribute("aria-activedescendant");
@@ -202,7 +262,16 @@ export class SlashMenu extends Component {
     this.list.empty();
     if (!this.rows.length)
       this.list.createDiv({ cls: "pi-slash-empty", text: "没有匹配项" });
+    let group = "";
     for (const [index, value] of this.rows.entries()) {
+      if (value.group && value.group !== group) {
+        group = value.group;
+        this.list.createDiv({
+          cls: "pi-slash-group",
+          text: group,
+          attr: { role: "presentation" },
+        });
+      }
       const row = this.list.createEl("button", {
         cls: "pi-slash-row",
         attr: {
@@ -213,6 +282,8 @@ export class SlashMenu extends Component {
           id: this.el.id + "-" + index,
         },
       });
+      if (value.icon)
+        setIcon(row.createSpan({ cls: "pi-slash-icon" }), value.icon);
       const text = row.createSpan({ cls: "pi-slash-text" });
       text.createSpan({ cls: "pi-slash-name", text: value.label });
       if (value.description)

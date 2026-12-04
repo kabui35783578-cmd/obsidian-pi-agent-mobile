@@ -47,6 +47,12 @@ class MockEl {
   addClass(cls: string) {
     for (const name of cls.split(/\s+/).filter(Boolean)) this.classes.add(name);
   }
+  toggleClass(cls: string, force?: boolean) {
+    for (const name of cls.split(/\s+/).filter(Boolean)) {
+      if (force === undefined ? !this.classes.has(name) : force) this.classes.add(name);
+      else this.classes.delete(name);
+    }
+  }
   setText(text: string) {
     this.textContent = text;
   }
@@ -162,6 +168,8 @@ test("renderInteractionCard handles ask option click, free text, and single-subm
   const card1 = renderInteractionCard(root1, askReq, (r) => optionReplies.push(r));
   const options = card1.findByClass("pi-interaction-option");
   assert.equal(options.length, 2);
+  assert.equal(options[0].findByClass("pi-interaction-option-index")[0]?.textContent, "1");
+  assert.equal(options[0].findByClass("pi-interaction-option-arrow")[0]?.attrs["data-icon"], "chevron-right");
   options[0].click();
   options[1].click();
   assert.deepEqual(JSON.parse(JSON.stringify(optionReplies)), [
@@ -174,10 +182,13 @@ test("renderInteractionCard handles ask option click, free text, and single-subm
   const root2 = new MockEl("div");
   const card2 = renderInteractionCard(root2, askReq, (r) => textReplies.push(r));
   const input = card2.findByClass("pi-interaction-input")[0];
-  const sendBtn = card2.querySelectorAll("button").at(-1)!;
+  const sendBtn = card2.findByClass("pi-interaction-send")[0];
+  assert.equal(sendBtn.classes.has("is-empty"), true);
   sendBtn.click();
   assert.equal(textReplies.length, 0);
   input.value = "  只整理 45 周的重点  ";
+  input.dispatch("input");
+  assert.equal(sendBtn.classes.has("is-empty"), false);
   sendBtn.click();
   assert.deepEqual(JSON.parse(JSON.stringify(textReplies)), [
     { kind: "ask", answer: "只整理 45 周的重点" },

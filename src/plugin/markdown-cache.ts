@@ -13,7 +13,14 @@ export class MarkdownCache extends Component {
       ready: Promise<void>;
     }
   >();
-  constructor(private app: App) {
+  constructor(
+    private app: App,
+    private decorate?: (
+      el: HTMLElement,
+      source: string,
+      component: Component,
+    ) => void,
+  ) {
     super();
   }
   reset(scope = "") {
@@ -32,6 +39,7 @@ export class MarkdownCache extends Component {
     source: string,
     parent: HTMLElement,
     className: string,
+    showImmediately = false,
   ) {
     const previous = this.entries.get(key);
     if (previous?.text === text && previous.source === source) {
@@ -43,13 +51,22 @@ export class MarkdownCache extends Component {
     el.className = className;
     parent.appendChild(el);
     const component = this.addChild(new Component());
-    const ready = MarkdownRenderer.render(
-      this.app,
-      text,
-      el,
-      source,
-      component,
-    ).catch(() => el.setText(text));
+    let disposed = false;
+    component.register(() => {
+      disposed = true;
+    });
+    const staging = showImmediately ? el.ownerDocument.createElement("div") : el;
+    if (showImmediately) {
+      const fallback = el.createDiv({ text });
+      fallback.style.whiteSpace = "pre-wrap";
+    }
+    const ready = MarkdownRenderer.render(this.app, text, staging, source, component)
+      .catch(() => staging.setText(text))
+      .then(() => {
+        if (disposed) return;
+        if (showImmediately) el.replaceChildren(...staging.childNodes);
+        this.decorate?.(el, source, component);
+      });
     const entry = { text, source, el, component, ready };
     this.entries.set(key, entry);
     return entry;

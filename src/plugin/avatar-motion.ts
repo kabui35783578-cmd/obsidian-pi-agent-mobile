@@ -21,7 +21,6 @@ export interface AvatarMotionOptions {
   state?: AvatarMotionState;
   emotion?: string;
   interactive?: boolean;
-  extraGazeRoot?: HTMLElement;
 }
 
 export interface AvatarMotionController {
@@ -227,9 +226,6 @@ export function createAvatarMotionController(
   const restEmotion = resolveEmotionAvatar(avatar.dataset.avatarId ?? "")?.emotion ?? "02";
 
   const clearGaze = () => {
-    avatar.style.removeProperty("--pi-gaze-x");
-    avatar.style.removeProperty("--pi-gaze-y");
-    avatar.style.removeProperty("--pi-avatar-lean");
     engines.get(avatar)?.clearGaze();
   };
 
@@ -324,27 +320,25 @@ export function createAvatarMotionController(
   applyState(opts.state ?? "idle", opts.emotion);
 
   const move = (event: PointerEvent) => {
-    if (reduced() || event.pointerType === "touch") return;
-    const box = avatar.getBoundingClientRect();
-    if (!box.width || !box.height) return;
-    const nx = Math.max(-1, Math.min(1, (event.clientX - box.left - box.width / 2) / 140));
-    const ny = Math.max(-1, Math.min(1, (event.clientY - box.top - box.height / 2) / 140));
-    avatar.style.setProperty("--pi-gaze-x", `${(nx * 2.7).toFixed(2)}px`);
-    avatar.style.setProperty("--pi-gaze-y", `${(ny * 2).toFixed(2)}px`);
-    engines.get(avatar)?.setGaze(nx, ny);
-  };
-
-  const onRegionEnter = () => {
-    if (currentState !== "idle") return;
+    if (!region || reduced() || event.pointerType === "touch") return;
     const engine = engines.get(avatar);
     if (!engine) return;
-    if (engine.isSleeping()) {
-      engine.wake("gentle", restEmotion);
-    } else if (engine.isIdleStage()) {
+    const box = avatar.getBoundingClientRect();
+    const bounds = region.getBoundingClientRect();
+    if (!box.width || !box.height || !bounds.width || !bounds.height) return;
+
+    const centerX = box.left + box.width / 2;
+    const centerY = box.top + box.height / 2;
+    const dx = event.clientX - centerX;
+    const dy = event.clientY - centerY;
+    const spanX = dx < 0 ? centerX - bounds.left : bounds.right - centerX;
+    const spanY = dy < 0 ? centerY - bounds.top : bounds.bottom - centerY;
+    engine.setGaze(dx / Math.max(1, spanX), dy / Math.max(1, spanY), { x: 42, y: 32 });
+
+    if (currentState === "idle") {
       engine.resetIdle();
-      setAvatarEmotion(avatar, restEmotion);
-    } else {
-      engine.resetIdle();
+      if (engine.isSleeping()) engine.wake("gentle", restEmotion);
+      else if (engine.isIdleStage()) setAvatarEmotion(avatar, restEmotion);
     }
   };
 
@@ -369,17 +363,11 @@ export function createAvatarMotionController(
     engine.spin(1);
   };
 
-  const gazeRoots: HTMLElement[] = [];
   if (interactive && region) {
-    gazeRoots.push(region);
-    if (opts.extraGazeRoot && opts.extraGazeRoot !== region) {
-      gazeRoots.push(opts.extraGazeRoot);
-    }
-    for (const root of gazeRoots) {
-      root.addEventListener("pointermove", move, { passive: true });
-      root.addEventListener("pointerleave", clearGaze);
-    }
-    region.addEventListener("pointerenter", onRegionEnter);
+    region.addEventListener("pointerenter", move, { passive: true });
+    region.addEventListener("pointermove", move, { passive: true });
+    region.addEventListener("pointerleave", clearGaze);
+    region.addEventListener("pointercancel", clearGaze);
     button?.addEventListener("click", greet);
   }
 
@@ -401,12 +389,11 @@ export function createAvatarMotionController(
       disconnected = true;
       clearTimers();
       stopLifecycle();
-      for (const root of gazeRoots) {
-        root.removeEventListener("pointermove", move);
-        root.removeEventListener("pointerleave", clearGaze);
-      }
       if (interactive && region) {
-        region.removeEventListener("pointerenter", onRegionEnter);
+        region.removeEventListener("pointerenter", move);
+        region.removeEventListener("pointermove", move);
+        region.removeEventListener("pointerleave", clearGaze);
+        region.removeEventListener("pointercancel", clearGaze);
         button?.removeEventListener("click", greet);
       }
       destroyAvatar(avatar);

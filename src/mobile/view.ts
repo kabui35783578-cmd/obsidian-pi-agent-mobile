@@ -1,5 +1,5 @@
 import { acceptChatStage, type ChatStageCommit } from "../shared/chat-stage.ts";
-import { WorkActivity } from "../plugin/work-activity.ts";
+import { agentFolders, formatAgentScope } from "../shared/agent-scopes.ts";
 import { safeRemoteMarkdown } from "./artifacts.ts";
 import { receiptOwner, receiptPositions } from "./collaboration-timeline.ts";
 import { delegationAnchor, isDelegationMessage } from "../shared/delegation.ts";
@@ -74,17 +74,6 @@ const sourceName = (source: string) =>
   ] ?? source;
 const safeMarkdown = safeRemoteMarkdown;
 
-export function expectsMobileArtifact(text: string): boolean {
-  const request = text.trim();
-  if (request.startsWith("/") || /[？?]$|(?:可以|行|能不能|要不要)[吗么]$/.test(request) ||
-      /^(?:请问|怎么|如何|为什么)|(?:不要|不用|无需)(?:创建|生成|做成)?(?:卡片|产出物|草稿)|(?:直接|原地)(?:修改|写入|保存)|直接在聊天里/.test(request))
-    return false;
-  const action = /^(?:(?:好的|好|那)[，、,\s]*)?(?:请|帮我|帮忙|给我|替我|再|重新|继续|也|直接|先|快速|把[^，。！？]{1,30})*/;
-  const content = request.replace(action, "");
-  return /^(?:写|编写|撰写|起草)(?:一|两|几|三)(?:篇|份)/.test(content) ||
-    /^(?:写|编写|撰写|起草|生成|创建|做|制作|画|整理|新建).{0,32}(?:笔记|文章|周报|日报|总结|方案|草稿|表格|清单|白板|流程图|思维导图|网页|PPT|Word|Excel|产出物)/i.test(content);
-}
-
 function activityIndex(conversation: Conversation & { messageOffset?: number }) {
   return (conversation.messageOffset ?? 0) + conversation.messages.findLastIndex(
     (message) => message.role === "user" || message.kind === "progress",
@@ -157,7 +146,6 @@ export class MobileChatView extends ItemView {
   >();
   private pendingSends = new Map<string, PendingSend>();
   private delegationViews = new Map<string, DelegationFlow>();
-  private activityViews = new Map<string, WorkActivity>();
   private incoming: DelegationRecord[] = [];
   private incomingAgentId?: string;
   private incomingRevision = 0;
@@ -199,8 +187,6 @@ export class MobileChatView extends ItemView {
   private artifacts?: PhoneArtifactView;
   private artifactActivity = new Map<string, Map<string, MobileArtifactActivity>>();
   private liveArtifactCards?: HTMLElement;
-  private artifactPreparations = new Map<string, { operationId: string; after: number }>();
-  private artifactOpening?: HTMLElement;
   private previousRunning?: boolean;
   private shownAttachment?: string;
   constructor(
@@ -408,7 +394,6 @@ export class MobileChatView extends ItemView {
     this.closed = true;
     this.artifacts?.dispose();
     this.artifacts = undefined;
-    this.clearArtifactOpening();
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
@@ -568,14 +553,22 @@ export class MobileChatView extends ItemView {
     const identityStatus = this.header.querySelector<HTMLElement>(".pi-phone-identity-status");
     if (identityStatus) identityStatus.hidden = this.conversation?.status !== "running";
     const running = this.conversation?.status === "running";
+    const draft = this.input.value.trim();
+    const guiding =
+      running &&
+      Boolean(draft) &&
+      !this.attachment &&
+      !this.imageAttachment &&
+      !parseSlash(draft);
+    const showStop = running && !guiding;
     this.updateResponseStatus();
-    if (running !== this.previousRunning) {
-      setIcon(this.sendButton, running ? "square" : "arrow-up");
-      this.previousRunning = running;
+    if (showStop !== this.previousRunning) {
+      setIcon(this.sendButton, showStop ? "square" : "arrow-up");
+      this.previousRunning = showStop;
     }
     this.sendButton.setAttribute(
       "aria-label",
-      running ? "停止电脑任务" : "发送给电脑",
+      showStop ? "停止电脑任务" : guiding ? "补充到当前任务" : "发送给电脑",
     );
     this.sendButton.disabled =
       !client.connected ||
@@ -583,8 +576,11 @@ export class MobileChatView extends ItemView {
       !this.conversation ||
       (!running && this.pendingSends.has(this.conversation.id) && !this.outbox()) ||
       Boolean(this.conversation.archive) ||
-      (!running && !this.input.value.trim() && !this.attachment && !this.imageAttachment && !this.outbox());
-    this.input.disabled = this.sending;
+      Boolean(this.conversation.background || this.conversation.execution) ||
+      (!running && !draft && !this.attachment && !this.imageAttachment && !this.outbox());
+    this.input.disabled =
+      this.sending ||
+      Boolean(this.conversation?.background || this.conversation?.execution);
     this.input.placeholder = this.conversation?.archive
       ? "已归档，点助手名开始新聊天"
       : "问问" + (this.agent?.name ?? "助手") + "…";
@@ -823,13 +819,6 @@ export class MobileChatView extends ItemView {
       if (changed) this.conversation = value;
       if (limit <= 60) this.conversationCache.put(value);
       let redraw = changed || this.messagesDirty;
-      const preparation = this.artifactPreparations.get(id);
-      if (preparation && value.status !== "running" &&
-          value.messages.some((message, index) => message.role === "assistant" && message.kind !== "progress" &&
-            index + (value.messageOffset ?? 0) > preparation.after)) {
-        this.artifactPreparations.delete(id);
-        redraw = true;
-      }
       if (stream?.finished && this.streams.get(id) === stream && value.status !== "running") {
         this.streams.delete(id);
         redraw = true;
@@ -1070,6 +1059,7 @@ export class MobileChatView extends ItemView {
           this.flushStreams();
           this.queueRefresh();
         }
+        if (handled && !this.settings && this.artifactActivity.has(id)) this.renderArtifactActivity(id);
         this.updateResponseStatus();
       } else if (!this.homeMode) this.delegationViews.get(id)?.stream("");
     } else if (event.type === "chat.delta") {
@@ -1087,6 +1077,7 @@ export class MobileChatView extends ItemView {
             !previousText.trim() && event.delta.trim()) {
           this.ensureStreamNode(event.conversationId);
           this.flushStreams();
+          if (this.artifactActivity.has(event.conversationId)) this.renderArtifactActivity(event.conversationId);
           this.updateResponseStatus();
         } else this.scheduleStream();
       }
@@ -1099,14 +1090,7 @@ export class MobileChatView extends ItemView {
     } else if (event.type === "conversation.changed") {
       if(event.agentId===this.agent?.id && event.source==="delegation") void this.refreshIncoming(event.agentId,this.generation);
       this.conversationCache.invalidate(event.id);
-      if (event.status !== "running") {
-        this.artifactActivity.delete(event.id);
-        const preparation = this.artifactPreparations.get(event.id);
-        if (preparation && event.messageCount > preparation.after) {
-          this.artifactPreparations.delete(event.id);
-          if (event.id === this.conversation?.id) this.messagesDirty = true;
-        }
-      }
+      if (event.status !== "running") this.artifactActivity.delete(event.id);
       // Keep the current stream visible until its final conversation is fetched.
       const stream = this.streams.get(event.id);
       if (stream && event.status !== "running") {
@@ -1150,28 +1134,10 @@ export class MobileChatView extends ItemView {
       event.conversationId === this.conversation?.id
     ) {
       const conversation = this.conversation!;
-      const follow = this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
       conversation.events.push(event);
       if (this.settings) { this.messagesDirty = true; return; }
       this.updateResponseStatus();
-      const key = conversation.id + ":" + (event.messageIndex ?? "legacy");
-      const view = this.activityViews.get(key);
-      if (view?.el.isConnected) {
-        const index = event.messageIndex;
-        const steps = toolSteps(conversation.events.filter(item => item.messageIndex === index &&
-          !(conversation.delegations?.some(record => record.messageIndex === index) &&
-            (item.name === "delegate_task" || item.name.startsWith("delegate:")))));
-        this.updateActivity(view, steps, index, activityIndex(conversation));
-        if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
-      } else if (conversation.status === "running" && event.messageIndex !== undefined) {
-        const anchor = this.timeline.querySelector<HTMLElement>('[data-message-index="' + event.messageIndex + '"]');
-        if (anchor) {
-          const activity = this.renderActivity(conversation.events.filter((item) => item.messageIndex === event.messageIndex), event.messageIndex, activityIndex(conversation));
-          const after = anchor.nextElementSibling === this.liveArtifactCards ? this.liveArtifactCards : anchor;
-          after?.after(activity.el);
-          if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
-        }
-      } else if (conversation.status !== "running") {
+      if (conversation.status !== "running") {
         this.messagesDirty = true;
         this.queueRefresh();
       }
@@ -1183,11 +1149,6 @@ export class MobileChatView extends ItemView {
           event.operation.status !== "accepted") {
         pending.finished = true;
         pending.failed = event.operation.status === "failed";
-      }
-      const preparation = this.artifactPreparations.get(event.operation.conversationId);
-      if (preparation?.operationId === event.operation.id && event.operation.status !== "accepted") {
-        this.artifactPreparations.delete(event.operation.conversationId);
-        if (event.operation.conversationId === this.conversation?.id) this.messagesDirty = true;
       }
       if (event.operation.conversationId !== this.conversation?.id) return;
       if (
@@ -1225,7 +1186,6 @@ export class MobileChatView extends ItemView {
     for(const [id,view] of this.delegationViews)if(!wanted.has(id)){view.dispose();this.delegationViews.delete(id);}
     const offset = (c as any).messageOffset ?? 0;
     const start = Math.max(0, c.messages.length - this.limit);
-    const activeIndex = activityIndex(c);
     const eventGroups = new Map<number | undefined, ToolEvent[]>();
     const delegated = new Set(
       c.delegations?.map((record) => record.messageIndex),
@@ -1285,12 +1245,6 @@ export class MobileChatView extends ItemView {
       empty.createEl("h3", { text: "和" + this.agent.name + "聊聊" });
       if (this.agent.description) empty.createEl("p", { text: this.agent.description });
     }
-    if (offset + start === 0 && eventGroups.has(undefined))
-      this.renderActivity(
-        eventGroups.get(undefined)!,
-        undefined,
-        activeIndex,
-      );
     const incoming = !c.background && !c.execution ? receiptPositions(c.messages, this.incoming) : [];
     const delegationsByIndex = new Map<number, DelegationRecord[]>();
     for (const record of c.delegations ?? []) {
@@ -1374,8 +1328,6 @@ export class MobileChatView extends ItemView {
         row.createDiv({ cls: "pi-muted", text: "本地文件 · " + message.localAttachmentName });
       if (message.role === "user" && message.imageCount)
         row.createDiv({ cls: "pi-muted", text: "图片 · " + message.imageCount + " 张" });
-      if (events?.length)
-        this.renderActivity(events, offset + index, activeIndex);
       for (const record of delegationsByIndex.get(index) ?? []) this.delegation(record, retained);
     }
     for (const item of incoming) if (item.index === c.messages.length) this.delegation(item.record, retained, true);
@@ -1433,30 +1385,9 @@ export class MobileChatView extends ItemView {
     this.scrollButton.hidden = this.homeMode ||
       this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight <= 100;
   }
-  private renderActivity(events: ToolEvent[], index: number | undefined, activeIndex: number) {
-    const conversation = this.conversation!;
-    const key = conversation.id + ":" + (index ?? "legacy");
-    let view = this.activityViews.get(key);
-    if (!view) {
-      view = new WorkActivity(this.timeline);
-      this.activityViews.set(key, view);
-    } else this.timeline.appendChild(view.el);
-    this.updateActivity(view, toolSteps(events), index, activeIndex);
-    return view;
-  }
-  private updateActivity(view: WorkActivity, steps: ToolEvent[], index: number | undefined, activeIndex: number) {
-    const conversation = this.conversation!;
-    const active = index !== undefined && index === activeIndex && conversation.status === "running";
-    view.update(steps, {
-      activeTask: active ? steps.at(-1)?.taskId : undefined,
-      cancelled: conversation.status === "cancelled",
-      legacy: index === undefined,
-      openFile: path => /\.(md|markdown|canvas|base)$/i.test(path) ? () => void this.readNote(path) : undefined,
-    });
-  }
   private clearCollaboration() {
     for(const view of this.delegationViews.values())view.dispose();
-    this.delegationViews.clear();this.activityViews.clear();this.incoming=[];this.incomingAgentId=undefined;this.incomingRevision++;
+    this.delegationViews.clear();this.incoming=[];this.incomingAgentId=undefined;this.incomingRevision++;
   }
   private async refreshIncoming(agentId:string,generation:number) {
     const revision = ++this.incomingRevision;
@@ -1706,7 +1637,6 @@ export class MobileChatView extends ItemView {
       const text = this.streams.get(id)?.text ?? "";
       const entry = this.streamNodes.get(id);
       if (entry?.renderer.isConnected && text !== entry.shown) {
-        if (id === this.conversation?.id && text.trim()) this.clearArtifactOpening();
         entry.shown = text;
         entry.row.hidden = !text;
         entry.renderer.update(text);
@@ -1773,17 +1703,6 @@ export class MobileChatView extends ItemView {
   }
   private rememberArtifactActivity(event: MobileArtifactActivity) {
     let calls = this.artifactActivity.get(event.conversationId);
-    const preparing = this.artifactPreparations.get(event.conversationId);
-    if (preparing && !event.done) {
-      this.artifactPreparations.delete(event.conversationId);
-      if (this.liveArtifactCards?.dataset.conversationId === event.conversationId) {
-        const placeholder = this.liveArtifactCards.querySelector<HTMLButtonElement>("button[data-preparing]");
-        if (placeholder) {
-          delete placeholder.dataset.preparing;
-          placeholder.dataset.toolCallId = event.toolCallId;
-        }
-      }
-    }
     if (event.done) {
       calls?.delete(event.toolCallId);
       if (!calls?.size) this.artifactActivity.delete(event.conversationId);
@@ -1795,14 +1714,11 @@ export class MobileChatView extends ItemView {
 
   private renderArtifactActivity(id: string) {
     if (this.liveArtifactCards?.dataset.conversationId !== id) {
-      this.clearArtifactOpening();
       this.liveArtifactCards?.remove();
       this.liveArtifactCards = undefined;
     }
     const calls = this.artifactActivity.get(id);
-    const preparing = this.artifactPreparations.has(id);
-    if (!preparing && !calls?.size) {
-      this.clearArtifactOpening();
+    if (!calls?.size) {
       this.liveArtifactCards?.remove();
       this.liveArtifactCards = undefined;
       return;
@@ -1813,14 +1729,7 @@ export class MobileChatView extends ItemView {
     container.dataset.conversationId = id;
     this.liveArtifactCards = container;
     const existing = new Map(Array.from(container.querySelectorAll("button")).map((card) => [card.dataset.toolCallId, card]));
-    if (preparing) {
-      const key = ":preparing";
-      const card = updatePhoneArtifactCard(container, existing.get(key), "产出物", "file-text", "准备创建");
-      card.dataset.toolCallId = key;
-      card.dataset.preparing = "";
-      existing.delete(key);
-    }
-    for (const activity of calls?.values() ?? []) {
+    for (const activity of calls.values()) {
       const { toolCallId, ready } = activity;
       if (ready && refs.has(JSON.stringify([ready.artifactId, ready.version]))) continue;
       const meta = activity.kind && ARTIFACT_KIND_META[activity.kind];
@@ -1836,24 +1745,23 @@ export class MobileChatView extends ItemView {
     }
     for (const card of existing.values()) card.remove();
     if (!container.childElementCount) {
-      this.clearArtifactOpening();
       container.remove();
       this.liveArtifactCards = undefined;
       return;
     }
-    const status = this.timeline.querySelector(".pi-phone-result-status");
-    if (status) {
-      if (container.nextElementSibling !== status) status.before(container);
-    } else if (container.parentElement !== this.timeline) this.timeline.appendChild(container);
-    const replyRow = this.renderArtifactOpening(id, container, preparing);
-    if (replyRow?.parentElement === this.timeline && replyRow.nextElementSibling !== container)
-      replyRow.after(container);
+    const replyRow = this.findArtifactReply(id);
+    if (replyRow?.parentElement === this.timeline) {
+      if (replyRow.nextElementSibling !== container) replyRow.after(container);
+    } else {
+      const status = this.timeline.querySelector(".pi-phone-result-status");
+      if (status && container.nextElementSibling !== status) status.before(container);
+      else if (!status && container.parentElement !== this.timeline) this.timeline.appendChild(container);
+    }
   }
 
-  private renderArtifactOpening(id: string, before: HTMLElement, preparing = false) {
+  private findArtifactReply(id: string) {
     const liveText = this.streams.get(id)?.text;
     if (liveText?.trim()) {
-      this.clearArtifactOpening();
       return this.ensureStreamNode(id, liveText)?.row;
     }
     const current = this.conversation;
@@ -1864,26 +1772,9 @@ export class MobileChatView extends ItemView {
       (message) => message.role === "assistant" && Boolean(message.text.trim()),
     );
     if (replyIndex >= 0 && (!pending || (current && this.confirmedPendingSend(current, pending)))) {
-      this.clearArtifactOpening();
       const index = lastUser + 1 + replyIndex + (current?.messageOffset ?? 0);
       return this.timeline.querySelector<HTMLElement>('[data-message-index="' + index + '"]') ?? undefined;
     }
-    if (!this.artifactOpening) {
-      this.artifactOpening = this.timeline.createDiv({ cls: "pi-message pi-message-assistant pi-phone-artifact-opening" });
-      this.artifactOpening.createDiv({
-        cls: "pi-message-bubble pi-muted",
-        attr: { role: "status" },
-      });
-    }
-    const status = this.artifactOpening.firstElementChild;
-    const label = preparing ? "正在准备回复…" : "正在整理草稿…";
-    if (status && status.textContent !== label) status.textContent = label;
-    if (this.artifactOpening.nextElementSibling !== before) before.before(this.artifactOpening);
-  }
-
-  private clearArtifactOpening() {
-    this.artifactOpening?.remove();
-    this.artifactOpening = undefined;
   }
 
   private confirmedPendingSend(c: Conversation, pending: PendingSend) {
@@ -1915,7 +1806,7 @@ export class MobileChatView extends ItemView {
     row.createDiv({ cls: "pi-message-bubble markdown-rendered", text: pending.operation.text });
     const streamRow = this.streamNodes.get(c.id)?.row;
     const status = this.timeline.querySelector(".pi-phone-result-status");
-    (streamRow ?? this.artifactOpening ?? this.liveArtifactCards ?? status)?.before(row);
+    (streamRow ?? this.liveArtifactCards ?? status)?.before(row);
     if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
   }
   private async runSlash(text: string) {
@@ -1986,6 +1877,8 @@ export class MobileChatView extends ItemView {
           }
           if (name === "new") await this.newConversation();
           else if (name === "settings") this.plugin.openSettings();
+          else if (name === "tasks")
+            new Notice("任务看板请在电脑 Obsidian 中打开。");
           else if (name === "stop") {
             await this.plugin.client.mutation("chat.cancel", { id });
             this.queueRefresh();
@@ -2003,7 +1896,7 @@ export class MobileChatView extends ItemView {
         },
         execute: async (value) => {
           if (!current()) return;
-          if (/^\/session(?:\s|$)/i.test(value))
+          if (/^\/(?:session|status|pi)(?:\s|$)/i.test(value))
             return this.plugin.client.call<string>("command.inspect", {
               id,
               text: value,
@@ -2030,7 +1923,17 @@ export class MobileChatView extends ItemView {
   private async sendOrStop(skipCommand = false, commandText?: string) {
     if (!this.conversation || this.sending || this.homeMode) return;
     const id = this.conversation.id, generation = this.generation;
-    if (this.conversation.status === "running" && !skipCommand) {
+    const running = this.conversation.status === "running";
+    const draft = this.input.value.trim();
+    const guiding =
+      running &&
+      !skipCommand &&
+      !commandText &&
+      Boolean(draft) &&
+      !this.attachment &&
+      !this.imageAttachment &&
+      !parseSlash(draft);
+    if (running && !skipCommand && !guiding) {
       try {
         await this.plugin.client.mutation("chat.cancel", { id });
         this.queueRefresh();
@@ -2044,9 +1947,9 @@ export class MobileChatView extends ItemView {
         (await this.runSlash(this.input.value.trim()))) return;
     if (this.sending || this.closed || this.generation !== generation || this.conversation?.id !== id)
       return;
-    if (this.conversation.archive) return;
+    if (this.conversation.archive || this.conversation.background || this.conversation.execution) return;
     const pending = this.outbox();
-    if (!pending && this.pendingSends.has(id)) return;
+    if (!pending && !guiding && this.pendingSends.has(id)) return;
     if (!pending && !(commandText ?? this.input.value.trim()) && !this.attachment && !this.imageAttachment) return;
     const operation: Outbox = pending ?? {
       operationId: remoteId(),
@@ -2078,12 +1981,6 @@ export class MobileChatView extends ItemView {
       const after = offset + this.conversation.messages.length;
       this.pendingSends.set(id, { operation, after });
       this.renderPendingSend(true);
-      if (operation.supportsArtifacts && expectsMobileArtifact(operation.text)) {
-        this.artifactPreparations.set(id, { operationId: operation.operationId, after });
-        this.renderArtifactActivity(id);
-        this.timeline.scrollTop = this.timeline.scrollHeight;
-        this.updateScrollButton();
-      }
     }
     this.controls();
     try {
@@ -2103,10 +2000,6 @@ export class MobileChatView extends ItemView {
         throw Error(result.error || "任务结果待确认，请查看历史");
       this.accepted(operation);
       if (result.status === "completed") {
-        if (this.artifactPreparations.get(id)?.operationId === operation.operationId) {
-          this.artifactPreparations.delete(id);
-          if (this.conversation?.id === id) this.messagesDirty = true;
-        }
         const local = this.pendingSends.get(id);
         if (local?.operation.operationId === operation.operationId) local.finished = true;
       }
@@ -2114,8 +2007,6 @@ export class MobileChatView extends ItemView {
         await this.refreshConversation();
     } catch (e) {
       this.pendingSends.delete(id);
-      if (this.artifactPreparations.get(id)?.operationId === operation.operationId)
-        this.artifactPreparations.delete(id);
       this.sending = false;
       if (!this.closed && this.conversation?.id === id) {
         this.fail(e);
@@ -2332,7 +2223,7 @@ export class MobileChatView extends ItemView {
     const matches = agents.filter(
       (agent) =>
         !featuredIds.has(agent.id) && (!query ||
-        [agent.name, agent.description, agent.scope, latest(agent.id)?.preview ?? ""]
+        [agent.name, agent.description, ...agentFolders(agent), latest(agent.id)?.preview ?? ""]
           .join(" ")
           .toLocaleLowerCase()
           .includes(query)),
@@ -2350,7 +2241,7 @@ export class MobileChatView extends ItemView {
     for (const agent of [...recent, ...others]) {
       const summary = latest(agent.id);
       const key = JSON.stringify([
-        agent.name, agent.description, agent.scope, summary?.preview, summary?.status,
+        agent.name, agent.description, formatAgentScope(agent), summary?.preview, summary?.status,
         summary?.updatedAt, summary && day,
       ]);
       const previous = this.homeEntries.get(agent.id);
@@ -2423,10 +2314,11 @@ export class MobileChatView extends ItemView {
       ? describePreview(summary.preview, summary.status === "running")
       : undefined;
     const running = summary?.status === "running";
+    const scopeText = formatAgentScope(agent);
     const preview = running
       ? "正在处理…"
       : brief?.preview || agent.description ||
-        (agent.scope ? "负责 " + agent.scope : "帮你处理笔记与日常任务");
+        (scopeText ? "负责 " + scopeText : "帮你处理笔记与日常任务");
     const button = parent.createEl("button", {
       cls: "pi-phone-contact",
       attr: { type: "button", "aria-label": "与" + agent.name + "聊天" },
@@ -2706,7 +2598,7 @@ export class MobileChatView extends ItemView {
       for (const agent of (this.plugin.client.description?.agents ??
         []) as AgentRecord[]) {
         if (
-          !(agent.name + agent.description + agent.scope).includes(
+          !(agent.name + agent.description + agentFolders(agent).join(" ")).includes(
             search.value.trim(),
           )
         )
@@ -2724,7 +2616,7 @@ export class MobileChatView extends ItemView {
         });
         identity.createDiv({
           cls: "pi-muted pi-phone-contact-preview",
-          text: agent.description || agent.scope || "总管",
+          text: agent.description || formatAgentScope(agent) || "总管",
         });
         row.addEventListener("click", () => {
           modal.close();
@@ -2746,7 +2638,7 @@ export class MobileChatView extends ItemView {
     this.avatars.render(modal.contentEl, agent);
     modal.contentEl.createEl("h3", { text: agent.name });
     modal.contentEl.createEl("p", { text: agent.description, cls: "pi-phone-profile-description" });
-    modal.contentEl.createEl("p", { text: "负责目录：" + (agent.scope || "总管") });
+    modal.contentEl.createEl("p", { text: "负责目录：" + (formatAgentScope(agent) || "总管") });
     const modelSection = modal.contentEl.createDiv({ cls: "pi-phone-model-setting" });
     modal.contentEl.createEl("p", {
       text:
@@ -2888,11 +2780,12 @@ class PhoneHistory extends PhoneSheet {
     const el = this.contentEl;
     el.empty();
     el.addClass("pi-history-modal");
+    const primaryFolder = agentFolders(this.agent)[0];
     el.createEl("p", {
       cls: "pi-muted",
       text:
         "归档为 Markdown，保存在电脑「" +
-        (this.agent.scope ? this.agent.scope + "/" : "") +
+        (primaryFolder ? primaryFolder + "/" : "") +
         "聊天归档」。",
     });
     const tabs = el.createDiv({ cls: "pi-history-tabs" });

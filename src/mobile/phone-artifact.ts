@@ -1,8 +1,27 @@
 import { Component, MarkdownRenderer, Modal, Notice, parseYaml, setIcon, type App } from "obsidian";
-import { ARTIFACT_KIND_META, artifactOfficePreview, excelCellPosition, excelColName, parseCanvasDraft, type ArtifactKind } from "../shared/artifacts.ts";
+import {
+  ARTIFACT_KIND_META,
+  artifactOfficePreview,
+  excelCellPosition,
+  excelColName,
+  formatOfficeAsPlainText,
+  isOfficeArtifactKind,
+  parseCanvasDraft,
+  wordSectionBlocks,
+  type ArtifactKind,
+  type OfficeDraftImage,
+} from "../shared/artifacts.ts";
+import { evaluateExcelWorkbook, formatExcelEvalValue } from "../shared/excel-formula.ts";
 import type { MobileArtifactResponse, MobileArtifactSummary } from "../shared/mobile-artifacts.ts";
 import { errorText } from "../shared/types.ts";
 import { safeRemoteMarkdown } from "./artifacts.ts";
+
+function renderSafeOfficeImage(target: HTMLElement, image: OfficeDraftImage | undefined) {
+  if (!image || !/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.data)) return;
+  const figure = target.createEl("figure", { cls: "pi-phone-artifact-figure" });
+  figure.createEl("img", { attr: { src: image.data, alt: image.alt ?? "" } });
+  if (image.alt) figure.createEl("figcaption", { cls: "pi-muted", text: image.alt });
+}
 
 export interface PhoneArtifactRequest {
   conversationId: string;
@@ -70,6 +89,9 @@ export class PhoneArtifactView extends Modal {
   private discardEdit = false;
   private stale = false;
   private sequence = 0;
+  private listRefresh?: ReturnType<typeof setTimeout>;
+  private revisionCache = new Map<string, MobileArtifactResponse>();
+  private scrollOffsets = new Map<string, number>();
   private preview?: Component;
   private notice?: HTMLElement;
   private footer?: HTMLElement;
@@ -87,6 +109,7 @@ export class PhoneArtifactView extends Modal {
   onClose() {
     this.closed = true;
     this.sequence++;
+    clearTimeout(this.listRefresh);
     this.releasePreview();
     this.afterClose?.();
   }
@@ -103,14 +126,41 @@ export class PhoneArtifactView extends Modal {
   dispose() { super.close(); }
 
   invalidate(artifactId: string, version?: number, at?: string) {
-    if (this.closed || this.pending) return;
-    if (!this.artifactId) { void this.load(); return; }
+    if (this.closed) return;
+    this.revisionCache.delete(this.cacheKey());
+    for (const [key, snapshot] of this.revisionCache) {
+      if (snapshot.artifacts[0]?.id === artifactId && (!at || !snapshot.revision || snapshot.revision.at < at)) {
+        this.revisionCache.delete(key);
+        if (key !== this.cacheKey(this.artifactId, this.version)) this.scrollOffsets.delete(key);
+      }
+    }
+    if (this.pending) return;
+    if (!this.artifactId) {
+      if (this.listRefresh === undefined) this.listRefresh = setTimeout(() => {
+        this.listRefresh = undefined;
+        if (!this.artifactId) void this.load();
+      }, 100);
+      return;
+    }
     if (artifactId !== this.artifactId) return;
     const revision = this.result?.revision;
     if (revision && version === revision.version && at && at <= revision.at) return;
-    // Keep the scroll position and any local editing when another device updates the artifact.
     this.stale = true;
     this.renderFooter();
+  }
+
+  private cacheKey(artifactId?: string, version?: number) {
+    return JSON.stringify([artifactId ?? "", version ?? "latest"]);
+  }
+
+  private cacheResult(key: string, result: MobileArtifactResponse) {
+    this.revisionCache.delete(key);
+    this.revisionCache.set(key, result);
+    const oldest = this.revisionCache.keys().next().value;
+    if (this.revisionCache.size > 6 && oldest !== undefined) {
+      this.revisionCache.delete(oldest);
+      this.scrollOffsets.delete(oldest);
+    }
   }
 
   private dirty() { return this.editing !== undefined && this.editing !== this.result?.revision?.content; }
@@ -120,31 +170,50 @@ export class PhoneArtifactView extends Modal {
   }
 
   private select(artifactId?: string, version?: number) {
+    const previousKey = this.cacheKey(this.artifactId, this.version);
+    const viewport = this.contentEl.querySelector(".pi-phone-artifact-preview");
+    if (viewport && this.revisionCache.has(previousKey)) this.scrollOffsets.set(previousKey, viewport.scrollTop);
     this.artifactId = artifactId;
     this.version = version;
-    this.result = undefined;
+    this.result = this.revisionCache.get(this.cacheKey(artifactId, version));
     this.editing = undefined;
     this.mode = "preview";
     this.error = "";
     this.confirming = this.stale = this.discardEdit = false;
+    if (this.result) this.render();
     void this.load();
   }
 
   private async load() {
     const seq = ++this.sequence;
+    const key = this.cacheKey(this.artifactId, this.version);
     this.loading = true;
-    if (!this.result) this.render();
+    let redraw = !this.result;
+    if (redraw) this.render();
     try {
       const result = await this.request(this.artifactId ? "artifact.open" : "artifact.list", this.args());
       if (seq !== this.sequence || this.closed) return;
+      const previous = this.result;
+      const revision = result.revision;
+      redraw = !previous || !this.artifactId || previous.writable !== result.writable ||
+        previous.revision?.version !== revision?.version || previous.revision?.at !== revision?.at ||
+        previous.revision?.savedPath !== revision?.savedPath ||
+        JSON.stringify(previous.artifacts[0]?.versions) !== JSON.stringify(result.artifacts[0]?.versions);
+      const viewport = this.contentEl.querySelector(".pi-phone-artifact-preview");
+      if (viewport && this.artifactId && this.version === revision?.version) this.scrollOffsets.set(key, viewport.scrollTop);
       this.result = result;
-      this.version = result.revision?.version ?? this.version;
+      this.version = revision?.version ?? this.version;
+      this.cacheResult(this.cacheKey(this.artifactId, this.version), result);
       this.stale = false;
       this.error = "";
     } catch (error) {
       if (seq === this.sequence) this.error = errorText(error);
     } finally {
-      if (seq === this.sequence && !this.closed) { this.loading = false; this.render(); }
+      if (seq === this.sequence && !this.closed) {
+        this.loading = false;
+        if (redraw) this.render();
+        else this.renderFooter();
+      }
     }
   }
 
@@ -157,6 +226,7 @@ export class PhoneArtifactView extends Modal {
     this.renderFooter();
     try {
       this.result = await this.request("artifact.status", { ...this.args(), status, expectedAt: revision.at });
+      this.cacheResult(this.cacheKey(this.artifactId, this.version), this.result);
       if (!this.closed) this.render();
     } catch (error) {
       this.error = errorText(error);
@@ -190,6 +260,7 @@ export class PhoneArtifactView extends Modal {
       });
       if (this.closed) return;
       this.result = result;
+      this.cacheResult(this.cacheKey(this.artifactId, this.version), result);
       this.mode = "preview";
       this.editing = undefined;
       this.stale = this.discardEdit = false;
@@ -263,6 +334,7 @@ export class PhoneArtifactView extends Modal {
       action(viewport, "打开最新版", () => this.select(item.id));
       return;
     }
+    const restoreScroll = () => { viewport.scrollTop = this.scrollOffsets.get(this.cacheKey(this.artifactId, this.version)) ?? 0; };
     if (this.mode === "edit") {
       const textarea = viewport.createEl("textarea", { attr: { "aria-label": "编辑产物源码", spellcheck: "false" } });
       textarea.value = this.editing ?? revision.content;
@@ -270,10 +342,12 @@ export class PhoneArtifactView extends Modal {
       textarea.focus();
     } else if (this.mode === "source") {
       viewport.createEl("pre").createEl("code", { text: revision.content });
+      restoreScroll();
     } else {
       this.preview = new Component();
       this.preview.load();
       renderPhoneArtifact(viewport, this.app, this.preview, item.kind, revision.content, revision.title ?? item.title)
+        .then(() => { if (viewport.isConnected) restoreScroll(); })
         .catch((error) => {
           if (viewport.isConnected) {
             viewport.empty();
@@ -324,7 +398,20 @@ export class PhoneArtifactView extends Modal {
       this.mode = this.mode === "preview" ? "source" : "preview";
       this.render();
     });
-    button("复制", () => this.copy(revision.content));
+    const itemKind = this.result?.artifacts[0]?.kind;
+    const itemTitle = revision.title ?? this.result?.artifacts[0]?.title ?? "";
+    button("复制", () => this.copy(
+      this.mode === "preview" && itemKind && isOfficeArtifactKind(itemKind)
+        ? formatOfficeAsPlainText(itemKind, revision.content, itemTitle)
+        : revision.content,
+    ));
+    if (this.result?.canReveal && revision.savedPath) {
+      button("在电脑打开", () => {
+        void this.request("artifact.reveal", this.args())
+          .then(() => new Notice("已在电脑的 Obsidian 中打开"))
+          .catch((error) => new Notice(errorText(error)));
+      });
+    }
     if (this.stale) button("重新载入", () => void this.load());
     if (this.result?.writable && revision.discarded)
       button("恢复草稿", () => void this.changeStatus("draft"));
@@ -416,21 +503,24 @@ export async function renderPhoneArtifact(target: HTMLElement, app: App, compone
     if (document.subtitle) target.createEl("p", { cls: "pi-muted", text: document.subtitle });
     for (const section of document.sections) {
       if (section.heading) target.createEl("h3", { text: section.heading });
-      for (const p of section.paragraphs ?? []) target.createEl("p", { text: p });
-      for (const [key, tag] of [["bullets", "ul"], ["numbered", "ol"]] as const)
-        if (section[key]?.length) {
-          const list = target.createEl(tag);
-          for (const value of section[key]!) list.createEl("li", { text: value });
-        }
-      if (section.table) {
-        const table = target.createDiv({ cls: "pi-phone-artifact-table" }).createEl("table");
-        section.table.headers.forEach((value, i) => {
-          const headers = i === 0 ? table.createTHead().insertRow() : table.tHead!.rows[0];
-          headers.createEl("th", { text: value });
-        });
-        for (const values of section.table.rows) {
-          const row = table.insertRow();
-          for (const value of values) row.insertCell().setText(value);
+      for (const block of wordSectionBlocks(section)) {
+        if (block.type === "paragraph") {
+          target.createEl("p", { text: block.text });
+        } else if (block.type === "bullets" || block.type === "numbered") {
+          const list = target.createEl(block.type === "bullets" ? "ul" : "ol");
+          for (const value of block.items) list.createEl("li", { text: value });
+        } else if (block.type === "table") {
+          const table = target.createDiv({ cls: "pi-phone-artifact-table" }).createEl("table");
+          block.headers.forEach((value, i) => {
+            const headers = i === 0 ? table.createTHead().insertRow() : table.tHead!.rows[0];
+            headers.createEl("th", { text: value });
+          });
+          for (const values of block.rows) {
+            const row = table.insertRow();
+            for (const value of values) row.insertCell().setText(value);
+          }
+        } else if (block.type === "image") {
+          renderSafeOfficeImage(target, block.image);
         }
       }
     }
@@ -450,6 +540,7 @@ export async function renderPhoneArtifact(target: HTMLElement, app: App, compone
       if (slide.kicker) body.createEl("p", { cls: "pi-muted", text: slide.kicker });
       body.createEl("h2", { text: slide.title });
       if (slide.subtitle) body.createEl("p", { text: slide.subtitle });
+      renderSafeOfficeImage(body, slide.image);
       for (const p of slide.paragraphs ?? []) body.createEl("p", { text: p });
       if (slide.bullets?.length) {
         const list = body.createEl(slide.ordered ? "ol" : "ul");
@@ -465,6 +556,7 @@ export async function renderPhoneArtifact(target: HTMLElement, app: App, compone
     return;
   }
   const book = artifactOfficePreview("excel", content, title);
+  const evaluated = evaluateExcelWorkbook(book);
   const select = target.createEl("select", { attr: { "aria-label": "切换工作表" } });
   book.sheets.forEach((sheet, i) => select.createEl("option", { text: sheet.name, value: String(i) }));
   const jump = target.createEl("input", { attr: { placeholder: "跳到单元格，如 A1", "aria-label": "单元格地址" } });
@@ -475,6 +567,7 @@ export async function renderPhoneArtifact(target: HTMLElement, app: App, compone
   const formula = target.createEl("p", { cls: "pi-phone-artifact-formula" });
   const grid = target.createDiv({ cls: "pi-phone-artifact-table" });
   let startRow = 0, startCol = 0;
+  const sizes = new Map<number, { rows: number; columns: number }>();
   const go = () => {
     const cell = excelCellPosition(jump.value.trim());
     if (!cell) { formula.setText("请输入有效的单元格地址"); return; }
@@ -486,13 +579,23 @@ export async function renderPhoneArtifact(target: HTMLElement, app: App, compone
   jump.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
   select.addEventListener("change", () => { startRow = startCol = 0; draw(); });
   function draw() {
-    const sheet = book.sheets[Number(select.value)];
-    let rows = sheet.rows.length, columns = 1;
-    for (const row of sheet.rows) columns = Math.max(columns, row.length);
-    for (const ref of Object.keys(sheet.formulas ?? {})) {
-      const pos = excelCellPosition(ref);
-      if (pos) { rows = Math.max(rows, pos.row + 1); columns = Math.max(columns, pos.column + 1); }
+    const index = Number(select.value);
+    const sheet = book.sheets[index];
+    const sheetEval = evaluated.get(index);
+    let size = sizes.get(index);
+    if (!size) {
+      size = { rows: sheet.rows.length, columns: 1 };
+      for (const row of sheet.rows) size.columns = Math.max(size.columns, row.length);
+      for (const ref of Object.keys(sheet.formulas ?? {})) {
+        const pos = excelCellPosition(ref);
+        if (pos) {
+          size.rows = Math.max(size.rows, pos.row + 1);
+          size.columns = Math.max(size.columns, pos.column + 1);
+        }
+      }
+      sizes.set(index, size);
     }
+    const { rows, columns } = size;
     startRow = Math.min(startRow, Math.max(0, rows - 1));
     startCol = Math.min(startCol, columns - 1);
     const end = Math.min(rows, startRow + 24);
@@ -512,11 +615,13 @@ export async function renderPhoneArtifact(target: HTMLElement, app: App, compone
       tr.createEl("th", { text: String(row + 1) });
       for (let col = startCol; col < endCol; col++) {
         const ref = excelColName(col) + (row + 1);
-        const value = sheet.rows[row]?.[col];
+        const raw = sheet.rows[row]?.[col];
         const expression = sheet.formulas?.[ref];
+        const evalValue = sheetEval?.get(ref);
+        const display = evalValue !== undefined ? formatExcelEvalValue(evalValue) : String(raw ?? "");
         const cell = tr.insertCell();
-        if (expression) action(cell, String(value ?? "公式"), () => formula.setText(ref + " · =" + expression.replace(/^=/, "")));
-        else cell.setText(String(value ?? ""));
+        if (expression) action(cell, display || "公式", () => formula.setText(ref + " · =" + expression.replace(/^=/, "") + (display ? "  →  " + display : "")));
+        else cell.setText(display);
       }
     }
   }

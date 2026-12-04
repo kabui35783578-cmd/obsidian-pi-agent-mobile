@@ -74,7 +74,7 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
   const { build } = await import("esbuild");
   const output = await build({
     stdin: {
-      contents: 'export { MobileChatView, expectsMobileArtifact } from "./src/mobile/view.ts";',
+      contents: 'export { MobileChatView } from "./src/mobile/view.ts";',
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -90,17 +90,13 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
     require(name) { assert.equal(name, "obsidian"); return api; },
   });
 
-  const { expectsMobileArtifact } = module.exports;
-  for (const text of ["再写一篇关于成吉思汗的", "写一份朱元璋的生平简介", "请帮我生成一张流程图"])
-    assert.equal(expectsMobileArtifact(text), true, text);
-  for (const text of ["成吉思汗是谁？", "怎么写一篇笔记", "/help", "生成一个随机数", "直接修改库中旧笔记", "写一份简介，不用产出物"])
-    assert.equal(expectsMobileArtifact(text), false, text);
   const view = Object.create(module.exports.MobileChatView.prototype);
   const id = "chat";
   let visible = "";
   let refreshes = 0;
   Object.assign(view, {
     conversation: { id },
+    artifactActivity: new Map(),
     streams: new Map(),
     streamNodes: new Map(),
     dirtyStreams: new Set(),
@@ -142,45 +138,104 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
   assert.equal(view.streamNodes.has(id), false);
   assert.equal(refreshes, 1, "a committed stage should not request the conversation again");
 
-  const children = [];
-  const card = { before(node) {
-    node.remove();
-    children.splice(children.indexOf(card), 0, node);
-  } };
-  children.push(card);
   view.timeline.querySelector = () => null;
-  view.timeline.createDiv = ({ cls }) => {
-    const node = {
-      cls,
-      createDiv(options) { this.firstElementChild = { textContent: "", attr: options.attr }; },
-      get nextElementSibling() { return children[children.indexOf(this) + 1]; },
-      remove() {
-        const index = children.indexOf(this);
-        if (index >= 0) children.splice(index, 1);
-      },
-    };
-    children.push(node);
-    return node;
-  };
   view.pendingSends = new Map();
-  view.conversation.messages.push({ role: "user", text: "写一份笔记", at: "later" });
-  view.renderArtifactOpening(id, card, true);
-  const opening = children[0];
-  assert.equal(opening.firstElementChild.textContent, "正在准备回复…");
-  assert.equal(opening.firstElementChild.attr.role, "status");
-  assert.equal(children[1], card);
-  view.renderArtifactOpening(id, card);
-  assert.equal(children[0], opening, "metadata updates should not re-create the status bubble");
-  assert.equal(opening.firstElementChild.textContent, "正在整理草稿…");
+  view.conversation.messages.push({ role: "user", text: "写一份杜甫笔记", at: "later" });
+  const activity = { conversationId: id, toolCallId: "draft-tool", title: "杜甫笔记" };
+  assert.equal(view.artifactActivity.has(id), false, "sending text does not invent a tool card");
+  view.rememberArtifactActivity(activity);
+  assert.equal(view.artifactActivity.get(id)?.get(activity.toolCallId), activity);
+  view.rememberArtifactActivity({ ...activity, kind: "markdown" });
+  assert.equal(view.artifactActivity.get(id)?.get(activity.toolCallId)?.kind, "markdown");
+  view.artifactActivity.clear();
 
-  view.streams.set(id, { text: "我来整理。", seq: 104 });
-  let paintedText;
-  view.ensureStreamNode = (_, text) => { paintedText = text; };
-  view.renderArtifactOpening(id, card);
-  assert.equal(paintedText, "我来整理。");
-  assert.equal(children.length, 1, "real text replaces the local status");
+  const paintedRow = {};
+  const opening = "我来按时间线梳理杜甫的一生。";
+  view.streams.set(id, { text: opening, seq: 104 });
+  view.ensureStreamNode = (_, text) => {
+    assert.equal(text, opening);
+    return { row: paintedRow };
+  };
+  assert.equal(view.findArtifactReply(id), paintedRow);
   view.streams.delete(id);
-  view.conversation.messages.push({ role: "assistant", text: paintedText, at: "later" });
-  view.renderArtifactOpening(id, card);
-  assert.equal(children.length, 1, "a committed opening should never get a second status bubble");
+  view.conversation.messages.push({ role: "assistant", text: opening, at: "later" });
+  view.timeline.querySelector = (selector) => {
+    assert.equal(selector, '[data-message-index="2"]');
+    return paintedRow;
+  };
+  assert.equal(view.findArtifactReply(id), paintedRow, "the committed opening remains the card anchor");
+});
+
+test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-text copy, and LiveGuidance", async () => {
+  const { agentFolders, formatAgentScope } = await import("./src/shared/agent-scopes.ts");
+  assert.deepEqual(agentFolders({ role: "folder", scope: "工作", folders: ["工作", "项目/A"] }), ["工作", "项目/A"]);
+  assert.equal(formatAgentScope({ role: "folder", scope: "工作", folders: ["工作", "项目/A"] }), "工作、项目/A");
+
+  const { artifactOfficePreview, formatOfficeAsPlainText, wordSectionBlocks } = await import("./src/shared/artifacts.ts");
+  const { evaluateExcelWorkbook, formatExcelEvalValue } = await import("./src/shared/excel-formula.ts");
+  const book = artifactOfficePreview("excel", JSON.stringify({
+    sheets: [{ name: "汇总", rows: [[10, 20, null]], formulas: { C1: "=SUM(A1:B1)" } }],
+  }), "表");
+  const evalMap = evaluateExcelWorkbook(book);
+  assert.equal(formatExcelEvalValue(evalMap.get(0)?.get("C1")), "30");
+  assert.match(formatOfficeAsPlainText("excel", JSON.stringify({
+    sheets: [{ name: "汇总", rows: [["项目", "金额"], ["A", 30]] }],
+  }), "表"), /项目\t金额/);
+
+  const doc = artifactOfficePreview("word", JSON.stringify({
+    title: "报告",
+    sections: [{
+      heading: "一",
+      blocks: [
+        { type: "paragraph", text: "前段" },
+        { type: "image", image: { data: "data:image/png;base64,AAAA", width: 100, height: 80, alt: "插图" } },
+        { type: "paragraph", text: "后段" },
+      ],
+    }],
+  }), "报告");
+  assert.deepEqual(wordSectionBlocks(doc.sections[0]).map((b) => b.type), ["paragraph", "image", "paragraph"]);
+
+  const { build } = await import("esbuild");
+  const output = await build({
+    stdin: { contents: 'export { MobileChatView } from "./src/mobile/view.ts";', resolveDir: process.cwd() },
+    bundle: true, platform: "browser", format: "cjs", external: ["obsidian"], write: false,
+  });
+  const mod = { exports: {} };
+  const icons = [];
+  const api = {
+    Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {},
+    setIcon(_el, name) { icons.push(name); },
+  };
+  runInNewContext(output.outputFiles[0].text, {
+    module: mod, exports: mod.exports, crypto: webcrypto, TextEncoder, TextDecoder,
+    require(name) { assert.equal(name, "obsidian"); return api; },
+  });
+  const view = Object.create(mod.exports.MobileChatView.prototype);
+  const attrs = {};
+  Object.assign(view, {
+    statusEl: { toggleClass() {}, hidden: false },
+    statusTitle: { textContent: "", setText(v) { this.textContent = v; } },
+    statusText: { textContent: "", hidden: false, setText(v) { this.textContent = v; } },
+    retryButton: { hidden: true },
+    header: { querySelector: () => null },
+    responseStatus: null,
+    plugin: { client: { connected: true, status: "已连接", credential: {} } },
+    conversation: { id: "c1", status: "running", archive: undefined },
+    input: { value: "", disabled: false, placeholder: "" },
+    sendButton: { disabled: true, setAttribute(k, v) { attrs[k] = v; } },
+    attachmentEl: { empty() {} },
+    pendingSends: new Map(),
+    outbox: () => undefined,
+    updateResponseStatus() {},
+    shownAttachment: "",
+    previousRunning: undefined,
+  });
+  view.controls();
+  assert.equal(icons.at(-1), "square");
+  assert.equal(attrs["aria-label"], "停止电脑任务");
+  view.input.value = "再补充一条要求";
+  view.controls();
+  assert.equal(icons.at(-1), "arrow-up");
+  assert.equal(attrs["aria-label"], "补充到当前任务");
+  assert.equal(view.sendButton.disabled, false);
 });

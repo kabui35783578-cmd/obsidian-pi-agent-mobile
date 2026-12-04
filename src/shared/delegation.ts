@@ -1,14 +1,5 @@
+import { WORK_STATE_LABEL } from "./long-work.ts";
 import type { ChatMessage, Conversation, DelegationRecord } from "./types.ts";
-
-const WORK_STATE_LABEL = {
-  queued: "已交办",
-  running: "正在执行",
-  paused: "待核对",
-  completed: "已交付",
-  failed: "未完成",
-  cancelled: "已停止",
-  interrupted: "待继续",
-} as const;
 
 /** Whether a record represents same-agent execution / long-work rather than cross-agent chat. */
 export function isSelfExecutionDelegation(
@@ -55,6 +46,13 @@ export function delegationModalMessageKind(
   return "to";
 }
 
+/** A received exchange remains in its first assigned chat, never an older one. */
+export function receiptOwner(existing: string | undefined, conversationId: string, startedAt: string, receiptAt: string) {
+  if (existing) return existing;
+  const start = Date.parse(startedAt), at = Date.parse(receiptAt);
+  return Number.isFinite(start) && Number.isFinite(at) && at >= start ? conversationId : undefined;
+}
+
 /** Finished receipts follow the visible answer of their own turn. */
 export function delegationAnchor(
   record: DelegationRecord,
@@ -67,10 +65,9 @@ export function delegationAnchor(
     let i = anchor + 1;
     i < messages.length && messages[i].role !== "user";
     i++
-  ) {
+  )
     if (messages[i].kind === "progress") break;
-    if (messages[i].role === "assistant") anchor = i;
-  }
+    else if (messages[i].role === "assistant") anchor = i;
   return anchor;
 }
 
@@ -91,4 +88,20 @@ export function isDelegationMessage(
       !!conversation.parent &&
       message.role === "user")
   );
+}
+
+/** Place received collaboration records among chat messages by their displayed time. */
+export function receiptPositions(messages: ChatMessage[], records: DelegationRecord[]) {
+  return [...records]
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.conversationId.localeCompare(b.conversationId))
+    .map((record) => {
+      const time = Date.parse(record.updatedAt);
+      const index = Number.isFinite(time)
+        ? messages.findIndex((message) => {
+            const at = Date.parse(message.at);
+            return Number.isFinite(at) && at > time;
+          })
+        : -1;
+      return { record, index: index < 0 ? messages.length : index };
+    });
 }
