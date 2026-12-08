@@ -9,7 +9,7 @@ import {
   type Envelope,
   type RemoteCredential,
 } from "../shared/mobile-wire.ts";
-import { relayExchange, relayEventSession } from "../shared/relay-wire.ts";
+import { RelayMuxClient, relayExchange, relayEventSession, type RelayEventBatch } from "../shared/relay-wire.ts";
 export type RemoteTransport = (
   url: string,
   envelope: Envelope,
@@ -28,7 +28,13 @@ export class MobileClient {
   private paused = false;
   private eventSession?: ReturnType<typeof relayEventSession>;
   private eventSessionStarted = 0;
-  constructor(private transport: RemoteTransport) {}
+  private mux?: RelayMuxClient;
+  private relayMode?: "mux" | "legacy";
+  private connecting = false;
+  private readonly transport: RemoteTransport;
+  constructor(transport: RemoteTransport) {
+    this.transport = transport;
+  }
   subscribe(listener: (event: any) => void) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -122,23 +128,50 @@ export class MobileClient {
   }
   async connect(credential: RemoteCredential) {
     this.pause();
+    const generation = this.generation;
+    this.connecting = true;
     this.credential = credential;
+    this.relayMode = undefined;
+    this.connected = false;
     this.status = "正在连接电脑…";
     this.emit({ type: "connection" });
+    const checkCurrent = () => {
+      if (generation !== this.generation || credential !== this.credential)
+        throw Error("电脑连接已切换");
+    };
     try {
-      const description = await this.call("host.describe");
+      let description;
+      if (credential.relay) {
+        const mux = this.createMux(credential);
+        try {
+          description = await mux.call("host.describe", {}, 8_000);
+        } catch {
+          mux.close();
+          if (this.mux === mux) this.mux = undefined;
+          checkCurrent();
+          // Probe with a read only. Never resend a command after a transport failure.
+          description = await this.callLegacy(credential, "host.describe", {});
+        }
+      } else description = await this.callLegacy(credential, "host.describe", {});
+      checkCurrent();
       if (description.hostId !== credential.hostId)
         throw Error("电脑身份已变化，请重新配对");
+      this.relayMode = this.mux ? "mux" : "legacy";
       this.description = description;
       this.connected = true;
       this.status = "已连接 · " + description.vaultName;
       this.failures = 0;
       this.cursor = 0;
       this.streamId = "";
+      this.connecting = false;
       this.emit({ type: "connection" });
       this.resume();
       return description;
     } catch (error) {
+      if (generation !== this.generation || credential !== this.credential) throw error;
+      this.mux?.close();
+      this.mux = undefined;
+      this.connecting = false;
       this.connected = false;
       this.status = error instanceof Error ? error.message : String(error);
       this.emit({ type: "connection" });
@@ -148,6 +181,13 @@ export class MobileClient {
   async call<T = any>(method: string, params: any = {}): Promise<T> {
     const credential = this.credential;
     if (!credential) throw Error("请先与电脑配对");
+    if (credential.relay && this.relayMode === "mux") {
+      if (!this.mux) throw Error("电脑连接已暂停");
+      return this.mux.call<T>(method, params);
+    }
+    return this.callLegacy(credential, method, params);
+  }
+  private callLegacy(credential: RemoteCredential, method: string, params: any) {
     return this.exchange(
       credential.secret,
       { identity: credential.deviceId, requestId: remoteId(), kind: "rpc" },
@@ -168,6 +208,9 @@ export class MobileClient {
   pause() {
     this.paused = true;
     this.generation++;
+    this.connecting = false;
+    this.mux?.close();
+    this.mux = undefined;
     this.eventSession?.close();
     this.eventSession = undefined;
     this.eventSessionStarted = 0;
@@ -175,15 +218,58 @@ export class MobileClient {
     this.timer = undefined;
   }
   resume() {
-    if (!this.credential || !this.paused) return;
+    const credential = this.credential;
+    if (!credential || !this.paused || this.connecting) return;
+    if (credential.relay && !this.relayMode) {
+      const generation = this.generation + 1;
+      void this.connect(credential).catch(() => {
+        if (this.generation !== generation || this.credential !== credential) return;
+        this.timer = setTimeout(() => this.resume(), this.retryDelay(++this.failures));
+      });
+      return;
+    }
     this.paused = false;
     const generation = ++this.generation;
-    void this.poll(generation);
+    if (credential.relay && this.relayMode === "mux") {
+      const mux = this.mux ?? this.createMux(credential);
+      mux.subscribe(batch => {
+        if (generation === this.generation) this.receiveBatch(batch);
+      }, { after: this.cursor, streamId: this.streamId });
+    } else void this.poll(generation);
   }
   close() {
     this.pause();
     this.connected = false;
     this.listeners.clear();
+  }
+  private createMux(credential: RemoteCredential) {
+    const mux: RelayMuxClient = new RelayMuxClient(credential, connected => {
+      if (this.mux !== mux || this.paused || credential !== this.credential) return;
+      const previous = this.connected;
+      this.connected = connected;
+      this.status = connected ? this.connectedStatus() : "连接中断，正在重试…";
+      if (previous !== connected) this.emit({ type: "connection" });
+    });
+    return this.mux = mux;
+  }
+  private connectedStatus() {
+    return "已连接 · " + (this.description?.vaultName || this.credential?.vaultName);
+  }
+  private retryDelay(failures: number) {
+    return failures ? Math.min(30_000, 1000 * 2 ** Math.min(failures - 1, 5)) : 0;
+  }
+  private receiveBatch(batch: RelayEventBatch) {
+    const connectionChanged = !this.connected || this.status !== this.connectedStatus();
+    this.cursor = batch.cursor;
+    this.streamId = batch.streamId;
+    this.connected = true;
+    this.failures = 0;
+    this.status = this.connectedStatus();
+    if (batch.reset)
+      this.emit({ type: "remote.reset", streams: batch.streams, artifacts: batch.artifacts });
+    for (const item of batch.events)
+      this.emit({ ...item.event, remoteSequence: item.seq });
+    if (connectionChanged) this.emit({ type: "connection" });
   }
   private async poll(generation: number) {
     const previousConnected = this.connected,
@@ -194,17 +280,7 @@ export class MobileClient {
         streamId: this.streamId,
       });
       if (generation !== this.generation) return;
-      this.cursor = batch.cursor;
-      this.streamId = batch.streamId;
-      this.connected = true;
-      this.failures = 0;
-      this.status =
-        "已连接 · " +
-        (this.description?.vaultName || this.credential?.vaultName);
-      if (batch.reset)
-        this.emit({ type: "remote.reset", streams: batch.streams, artifacts: batch.artifacts });
-      for (const item of batch.events)
-        this.emit({ ...item.event, remoteSequence: item.seq });
+      this.receiveBatch(batch);
     } catch (error) {
       if (generation !== this.generation) return;
       this.connected = false;
@@ -212,15 +288,13 @@ export class MobileClient {
       this.status =
         "连接中断，将重试：" +
         (error instanceof Error ? error.message : String(error));
+      if (this.connected !== previousConnected || this.status !== previousStatus)
+        this.emit({ type: "connection" });
     }
     if (generation !== this.generation || this.paused) return;
-    if (this.connected !== previousConnected || this.status !== previousStatus)
-      this.emit({ type: "connection" });
     this.timer = setTimeout(
       () => void this.poll(generation),
-      this.failures
-        ? Math.min(30_000, 1000 * 2 ** Math.min(this.failures - 1, 5))
-        : 0,
+      this.retryDelay(this.failures),
     );
   }
 }
