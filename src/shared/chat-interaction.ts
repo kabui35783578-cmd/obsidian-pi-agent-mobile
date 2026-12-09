@@ -62,6 +62,7 @@ export type ChatInteractionRequest =
       taskId: string;
       kind: "plan";
       title: string;
+      approveLabel?: string;
       summary: string;
       steps: string[];
       files?: string[];

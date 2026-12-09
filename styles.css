@@ -5384,6 +5384,9 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   font: var(--font-text-size, 16px) / 1.55 var(--font-monospace);
 }
 .pi-phone-artifact-preview pre { white-space: pre-wrap; }
+.pi-phone-artifact-original-section { overflow-wrap: anywhere; }
+.pi-phone-artifact-original-section h3 { margin: 14px 0 6px; font-size: 1em; }
+.pi-phone-artifact-original-section p { margin: 6px 0; white-space: pre-wrap; }
 .pi-phone-artifact-preview iframe {
   width: 100%;
   height: 100%;

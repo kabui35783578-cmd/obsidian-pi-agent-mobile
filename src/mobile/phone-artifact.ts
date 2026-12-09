@@ -5,6 +5,9 @@ import {
   excelCellPosition,
   excelColName,
   formatOfficeAsPlainText,
+  formatArtifactBinarySize,
+  EMPTY_OFFICE_SUMMARY,
+  officeSummarySections,
   isOfficeArtifactKind,
   parseCanvasDraft,
   wordSectionBlocks,
@@ -12,7 +15,7 @@ import {
   type OfficeDraftImage,
 } from "../shared/artifacts.ts";
 import { evaluateExcelWorkbook, formatExcelEvalValue } from "../shared/excel-formula.ts";
-import type { MobileArtifactResponse, MobileArtifactSummary } from "../shared/mobile-artifacts.ts";
+import { allowsMobileArtifactEdit, type MobileArtifactResponse, type MobileArtifactSummary } from "../shared/mobile-artifacts.ts";
 import { errorText } from "../shared/types.ts";
 import { safeRemoteMarkdown } from "./artifacts.ts";
 
@@ -41,7 +44,10 @@ export function phoneArtifactCard(
   const revision = version === undefined ? item?.versions.at(-1) : item?.versions.find((entry) => entry.version === version);
   const state = revision?.savedPath ? "已保存" : revision?.pendingPath ? "待确认保存" :
     revision?.discarded ? "已丢弃" : revision ? "待确认" : item ? "版本已清理" : undefined;
-  const details = [meta?.label, revision?.version ?? version ? "第 " + (revision?.version ?? version) + " 版" : "", state].filter(Boolean);
+  const format = revision?.binary && item
+    ? `${item.ext.slice(1).toUpperCase()} · ${formatArtifactBinarySize(revision.binary.size)}`
+    : meta?.label;
+  const details = [format, revision?.version ?? version ? "第 " + (revision?.version ?? version) + " 版" : "", state].filter(Boolean);
   return updatePhoneArtifactCard(target, button, revision?.title || item?.title || "查看产物",
     meta?.icon ?? "file-text", details.join(" · "), open);
 }
@@ -245,7 +251,7 @@ export class PhoneArtifactView extends Modal {
 
   private async mutate(save: boolean) {
     const revision = this.result?.revision;
-    if (!revision || this.pending) return;
+    if (!revision || this.pending || (!save && !allowsMobileArtifactEdit(revision))) return;
     this.pending = true;
     const input = this.contentEl.querySelector("textarea");
     if (input) input.readOnly = true;
@@ -335,7 +341,19 @@ export class PhoneArtifactView extends Modal {
       return;
     }
     const restoreScroll = () => { viewport.scrollTop = this.scrollOffsets.get(this.cacheKey(this.artifactId, this.version)) ?? 0; };
-    if (this.mode === "edit") {
+    if (revision.binary) {
+      this.mode = "preview";
+      viewport.createDiv({ cls: "pi-phone-artifact-notice",
+        text: `${item.ext.slice(1).toUpperCase()} · ${formatArtifactBinarySize(revision.binary.size)} · 只读文字预览` });
+      const sections = officeSummarySections(revision.content);
+      if (!sections.length) viewport.createDiv({ cls: "pi-phone-artifact-empty", text: EMPTY_OFFICE_SUMMARY });
+      for (const section of sections) {
+        const part = viewport.createEl("section", { cls: "pi-phone-artifact-original-section" });
+        if (section.heading) part.createEl("h3", { text: section.heading });
+        for (const line of section.lines) part.createEl("p", { text: line });
+      }
+      restoreScroll();
+    } else if (this.mode === "edit") {
       const textarea = viewport.createEl("textarea", { attr: { "aria-label": "编辑产物源码", spellcheck: "false" } });
       textarea.value = this.editing ?? revision.content;
       textarea.addEventListener("input", () => { this.editing = textarea.value; });
@@ -394,14 +412,15 @@ export class PhoneArtifactView extends Modal {
       button("确认保存", () => void this.mutate(true), true);
       return;
     }
-    button(this.mode === "preview" ? "源码" : "预览", () => {
-      this.mode = this.mode === "preview" ? "source" : "preview";
-      this.render();
-    });
+    if (allowsMobileArtifactEdit(revision))
+      button(this.mode === "preview" ? "源码" : "预览", () => {
+        this.mode = this.mode === "preview" ? "source" : "preview";
+        this.render();
+      });
     const itemKind = this.result?.artifacts[0]?.kind;
     const itemTitle = revision.title ?? this.result?.artifacts[0]?.title ?? "";
-    button("复制", () => this.copy(
-      this.mode === "preview" && itemKind && isOfficeArtifactKind(itemKind)
+    button(revision.binary ? "复制预览文字" : "复制", () => this.copy(
+      !revision.binary && this.mode === "preview" && itemKind && isOfficeArtifactKind(itemKind)
         ? formatOfficeAsPlainText(itemKind, revision.content, itemTitle)
         : revision.content,
     ));
@@ -417,9 +436,10 @@ export class PhoneArtifactView extends Modal {
       button("恢复草稿", () => void this.changeStatus("draft"));
     if (writable && revision.pendingPath)
       button("解除待确认", () => void this.changeStatus("cancelSave"));
-    if (writable && !revision.pendingPath && this.mode === "source")
+    if (writable && !revision.pendingPath && (revision.binary || this.mode === "source"))
       button("丢弃草稿", () => void this.changeStatus("discarded"));
-    if (writable && !revision.pendingPath) button("编辑", () => { this.mode = "edit"; this.render(); });
+    if (writable && !revision.pendingPath && allowsMobileArtifactEdit(revision))
+      button("编辑", () => { this.mode = "edit"; this.render(); });
     if (writable) button(this.pending ? "正在保存…" : revision.pendingPath ? "重试确认" : "保存到库", () => {
       this.confirming = true;
       this.renderFooter();

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { formatArtifactBinarySize, officeSummarySections } from "../shared/artifacts.ts";
+import { allowsMobileArtifactEdit } from "../shared/mobile-artifacts.ts";
 import {
   connectionCopy,
   describePreview,
@@ -11,6 +13,17 @@ import {
   presentMessage,
   safeRemoteMarkdown,
 } from "./artifacts.ts";
+
+test("binary Office summaries keep sheet and slide structure and suppress source editing", () => {
+  const review = { version: 1, at: "2026-01-01", binary: { size: 43008, mimeType: "office", source: "sandbox" as const } };
+  assert.equal(allowsMobileArtifactEdit(review), false);
+  assert.equal(allowsMobileArtifactEdit({ version: 1, at: review.at }), true);
+  assert.equal(formatArtifactBinarySize(review.binary.size), "42 KB");
+  assert.deepEqual(officeSummarySections("[工作表: Results]\nA1: 3\n\n[工作表: Original]\nA1: 2"), [
+    { heading: "工作表: Results", lines: ["A1: 3"] },
+    { heading: "工作表: Original", lines: ["A1: 2"] },
+  ]);
+});
 
 test("expense ledger becomes a card and leaves the spoken sentence", () => {
   const segments = presentMessage(

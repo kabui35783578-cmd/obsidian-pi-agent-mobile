@@ -1,6 +1,18 @@
 import type { ArtifactKind, ArtifactVersion } from "./artifacts.ts";
 
-export type MobileArtifactRevision = Omit<ArtifactVersion, "summary" | "messageIndex" | "content">;
+export interface MobileArtifactBinary {
+  size: number;
+  mimeType: string;
+  fileName?: string;
+  source: "sandbox" | "local";
+}
+export type MobileArtifactRevision = Omit<ArtifactVersion, "summary" | "messageIndex" | "content"> & {
+  binary?: MobileArtifactBinary;
+};
+
+export function allowsMobileArtifactEdit(revision: MobileArtifactRevision) {
+  return !revision.binary;
+}
 export interface MobileArtifactActivity {
   type: "artifact.activity";
   conversationId: string;

@@ -250,7 +250,7 @@ export function renderInteractionCard(
   const actions = card.createDiv({ cls: "pi-interaction-actions" });
   const approveBtn = actions.createEl("button", {
     cls: "is-primary",
-    text: "批准并开始执行",
+    text: request.approveLabel ?? "批准并开始执行",
     attr: { type: "button" },
   });
   approveBtn.addEventListener("click", () =>

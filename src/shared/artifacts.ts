@@ -25,6 +25,28 @@ export interface ArtifactRef {
   version: number;
 }
 
+export function formatArtifactBinarySize(bytes: number) {
+  return bytes < 1024 ? `${bytes} B` :
+    bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` :
+      `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const EMPTY_OFFICE_SUMMARY = "该文件不含可提取文字，可保存后用办公软件查看。";
+
+export function officeSummarySections(text: string) {
+  const sections: { heading?: string; lines: string[] }[] = [];
+  let current: (typeof sections)[number] = { lines: [] };
+  for (const line of text.split(/\r?\n/)) {
+    const heading = line.match(/^\[((?:工作表: |幻灯片 )[^\]]+|页眉|页脚)\]$/)?.[1];
+    if (heading) {
+      if (current.heading || current.lines.length) sections.push(current);
+      current = { heading, lines: [] };
+    } else if (line.trim()) current.lines.push(line);
+  }
+  if (current.heading || current.lines.length) sections.push(current);
+  return sections;
+}
+
 export interface ArtifactVersion {
   version: number;
   content: string;
