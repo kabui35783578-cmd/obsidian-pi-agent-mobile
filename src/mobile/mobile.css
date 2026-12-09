@@ -80,6 +80,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-phone-home-dock {
   --pi-surface: #fafafa;
   --pi-hover: #eeeeee;
   --pi-inline-ref: #eaeaec;
+  --pi-note-link: #1759ac;
   --pi-bubble: #f5f5f5;
   --pi-artifact-card: #ffffff;
   --pi-artifact-card-active: #f5f5f5;
@@ -104,6 +105,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-phone-home-dock {
   --pi-surface: #101010;
   --pi-hover: #2b2b2b;
   --pi-inline-ref: #2e2e31;
+  --pi-note-link: #91bfff;
   --pi-bubble: #202020;
   --pi-artifact-card: #141414;
   --pi-artifact-card-active: #202020;
@@ -743,48 +745,6 @@ button.pi-today-item + button.pi-today-item {
   color: var(--pi-secondary);
   font-size: 12px;
 }
-.pi-artifact-file {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-}
-.pi-artifact-file-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
-  border-radius: 10px;
-  background: var(--pi-surface);
-  color: var(--pi-secondary);
-}
-.pi-artifact-file-icon svg {
-  width: 20px;
-  height: 20px;
-}
-.pi-artifact-file-meta {
-  min-width: 0;
-}
-.pi-artifact-file-meta strong {
-  display: block;
-  color: var(--pi-ink);
-  font-size: 14px;
-  font-weight: 620;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pi-artifact-file-meta span {
-  display: block;
-  margin-top: 2px;
-  color: var(--pi-secondary);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .pi-phone-view button.pi-artifact-action {
   display: block;
   width: 100%;
@@ -843,16 +803,10 @@ button.pi-today-item + button.pi-today-item {
   text-underline-offset: 3px;
 }
 .pi-phone-view .pi-message-assistant .pi-message-bubble a.internal-link {
-  padding: 1px 7px;
-  border: 1px solid var(--pi-line);
-  border-radius: 8px;
-  background: var(--pi-inline-ref);
-  color: var(--pi-ink);
-  text-decoration: none;
-  font-size: 0.9em;
-  font-weight: 500;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
+  color: var(--pi-note-link);
+  text-decoration: underline;
+  opacity: 1;
+  overflow-wrap: anywhere;
 }
 .pi-phone-view .pi-message-bubble pre {
   max-width: 100%;
@@ -1445,10 +1399,8 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline {
 .pi-phone-view .pi-collaboration-footer { padding: 10px 12px 12px; }
 .pi-phone-view button.pi-collaboration-close { font-size: 14px; }
 
-/* File actions stay below a shrinkable filename, even for long note titles. */
+/* Structured result card actions. */
 .pi-phone-view .pi-artifact { display: flex; flex-direction: column; min-width: 0; box-sizing: border-box; }
-.pi-phone-view .pi-artifact-file { min-width: 0; width: 100%; box-sizing: border-box; }
-.pi-phone-view .pi-artifact-file-meta { flex: 1 1 0; min-width: 0; overflow: hidden; }
 .pi-phone-view button.pi-artifact-action { flex: 0 0 auto; box-sizing: border-box; }
 
 /* Public execution records: the collapsed state is a single quiet line. */

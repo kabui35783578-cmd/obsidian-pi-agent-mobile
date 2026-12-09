@@ -173,7 +173,7 @@ export function safeRemoteMarkdown(text: string) {
   }).join("\n");
 }
 
-export function presentMessage(text: string, tools: ToolHint[] = []): Segment[] {
+function presentPreviewMessage(text: string): Segment[] {
   const expense = findExpense(text);
   // A report with multiple links or a Markdown table must remain one document.
   // Turning individual cells into cards destroys the table and its context.
@@ -181,7 +181,7 @@ export function presentMessage(text: string, tools: ToolHint[] = []): Segment[] 
   const hasTable = /^\s*\|.*\|\s*$/m.test(text);
   if (!expense && (wikiLinks.length > 1 || hasTable || /^\s*```/m.test(text)))
     return [{ type: "text", text }];
-  const files = collectFiles(text, tools);
+  const files = collectFiles(text, []);
   if (expense && files.length === 1) {
     expense.artifact.path = files[0].path;
     expense.artifact.action = "打开记录";
@@ -210,8 +210,71 @@ export function presentMessage(text: string, tools: ToolHint[] = []): Segment[] 
   return segments;
 }
 
+type ChatSegment = Extract<Segment, { type: "text" }> |
+  { type: "artifact"; artifact: ExpenseArtifact };
+
+/** Keep file references in the original Markdown flow in both live and saved replies. */
+export function linkChatFiles(text: string): string {
+  const extension = /\.(?:md|markdown|canvas|base|txt|json|csv|tsv|ya?ml)$/i;
+  const wiki = (raw: string, label?: string) => {
+    const path = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!path || /[\[\]|:\x00-\x1f]/.test(path) || path.startsWith("/") ||
+        path.split("/").includes("..") || !extension.test(path.split("#", 1)[0])) return;
+    if (label && /[\[\]|]/.test(label)) return;
+    return "[[" + path + "|" + (label || fileBase(path.split("#", 1)[0])) + "]]";
+  };
+  // Protect existing links, inline code samples, and URL tokens before matching
+  // bare filenames. A code span becomes a link only when it names one file.
+  const token = /\\[`\[]|!?\[\[[^\]\n]+\]\]|(!?)\[([^\[\]\n]+)\]\([ \t]*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\n]*\))+))(?:[ \t]+(?:"[^"\n]*"|\x27[^\x27\n]*\x27|\([^()\n]*\)))?[ \t]*\)|(`+)([^`\n]+)\5|(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>"'，。！？；、]+|(^|[\s:：，,。；;、！？（(《「“【*~])([\p{L}\p{N}_.-]+(?:[\\/][\p{L}\p{N}_.-]+)*\.(?:md|markdown|canvas|base|txt|json|csv|tsv|ya?ml))(?=$|[\s，,。；;、！？：:）)》」”】*])/giu;
+  let fence: { marker: string; length: number } | undefined;
+  return text.split("\n").map(line => {
+    const marker = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence.marker && marker[1].length >= fence.length && !marker[2].trim())
+        fence = undefined;
+      return line;
+    }
+    if (marker) {
+      fence = { marker: marker[1][0], length: marker[1].length };
+      return line;
+    }
+    if (/^(?: {4}|\t)/.test(line)) return line;
+    return line.replace(token, (match, image, label, anglePath, linkPath, ticks, literal, before, bare) => {
+      if (label && !image) {
+        try {
+          return wiki(decodeURIComponent(anglePath ?? linkPath), label) ?? match;
+        } catch { return match; }
+      }
+      if (ticks) return wiki(literal) ?? match;
+      if (bare) return before + (wiki(bare, bare.replace(/\\/g, "/")) ?? bare);
+      return match;
+    });
+  }).join("\n");
+}
+
+export function presentMessage(text: string, tools: ToolHint[] = []): ChatSegment[] {
+  const expense = findExpense(text);
+  if (!expense) return [{ type: "text", text: linkChatFiles(text) }];
+  const files = collectFiles(text, tools);
+  if (files.length === 1) {
+    expense.artifact.path = files[0].path;
+    expense.artifact.action = "打开记录";
+  }
+  const inside = files.filter(file => file.inline && file.start >= expense.start && file.end <= expense.end);
+  const before = linkChatFiles(text.slice(0, expense.start)).trim();
+  const after = [
+    ...inside.map(file => linkChatFiles(text.slice(file.start, file.end))),
+    linkChatFiles(text.slice(expense.end)).trim(),
+  ].filter(Boolean).join("\n");
+  return [
+    ...(before ? [{ type: "text" as const, text: before }] : []),
+    { type: "artifact", artifact: expense.artifact },
+    ...(after ? [{ type: "text" as const, text: after }] : []),
+  ];
+}
+
 export function describePreview(text: string, running = false): PreviewBrief {
-  const segments = presentMessage(text);
+  const segments = presentPreviewMessage(text);
   const expense = segments.find(
     (segment): segment is { type: "artifact"; artifact: ExpenseArtifact } =>
       segment.type === "artifact" && segment.artifact.kind === "expense",

@@ -56,8 +56,8 @@ import type {
 } from "../shared/types.ts";
 import {
   describePreview,
+  linkChatFiles,
   presentMessage,
-  type Artifact,
   type ExpenseArtifact,
 } from "./artifacts.ts";
 
@@ -297,18 +297,7 @@ export class MobileChatView extends ItemView {
     });
     this.timeline.addEventListener(
       "click",
-      (event) => {
-        const target = (event.target as HTMLElement).closest<HTMLAnchorElement>(
-          "a.internal-link",
-        );
-        if (target) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          const path =
-            target.getAttribute("data-href") || target.getAttribute("href");
-          if (path) void this.readNote(path);
-        }
-      },
+      (event) => this.openChatNoteLink(event),
       true,
     );
     this.responseStatus = el.createDiv({ cls: "pi-phone-response-status", attr: { role: "status", "aria-live": "polite" } });
@@ -1449,11 +1438,11 @@ export class MobileChatView extends ItemView {
         detail: event.detail,
       })),
     );
-    if (!segments.some((segment) => segment.type === "artifact")) {
+    if (segments.length === 1 && segments[0].type === "text") {
       retained.add(key);
       void this.markdownCache.render(
         key,
-        safeMarkdown(text),
+        safeMarkdown(segments[0].text),
         "",
         parent,
         "pi-message-bubble markdown-rendered",
@@ -1475,30 +1464,20 @@ export class MobileChatView extends ItemView {
       } else this.renderArtifact(parent, segment.artifact, at);
     }
   }
-  private renderArtifact(parent: HTMLElement, artifact: Artifact, at?: string) {
+  private renderArtifact(parent: HTMLElement, artifact: ExpenseArtifact, at?: string) {
     const card = parent.createDiv({
-      cls: "pi-artifact pi-artifact-" + artifact.kind,
+      cls: "pi-artifact pi-artifact-expense",
     });
-    if (artifact.kind === "expense") {
-      const head = card.createDiv({ cls: "pi-artifact-hd" });
-      head.createSpan({ cls: "pi-artifact-kicker", text: "记账" });
-      head.createSpan({ cls: "pi-artifact-badge", text: artifact.badge });
-      const body = card.createDiv({ cls: "pi-artifact-bd" });
-      body.createDiv({ cls: "pi-artifact-title", text: artifact.category });
-      const when = this.expenseWhen(artifact, at);
-      if (when) body.createDiv({ cls: "pi-artifact-sub", text: when });
-      this.renderExpenseMini(body, artifact);
-      if (artifact.path && artifact.action)
-        this.artifactAction(card, artifact.action, artifact.path);
-      return;
-    }
-    const file = card.createDiv({ cls: "pi-artifact-file" });
-    const icon = file.createDiv({ cls: "pi-artifact-file-icon", attr: { "aria-hidden": "true" } });
-    setIcon(icon, "file-text");
-    const meta = file.createDiv({ cls: "pi-artifact-file-meta" });
-    meta.createEl("strong", { text: artifact.name });
-    meta.createSpan({ text: artifact.subtitle });
-    this.artifactAction(card, artifact.action, artifact.path);
+    const head = card.createDiv({ cls: "pi-artifact-hd" });
+    head.createSpan({ cls: "pi-artifact-kicker", text: "记账" });
+    head.createSpan({ cls: "pi-artifact-badge", text: artifact.badge });
+    const body = card.createDiv({ cls: "pi-artifact-bd" });
+    body.createDiv({ cls: "pi-artifact-title", text: artifact.category });
+    const when = this.expenseWhen(artifact, at);
+    if (when) body.createDiv({ cls: "pi-artifact-sub", text: when });
+    this.renderExpenseMini(body, artifact);
+    if (artifact.path && artifact.action)
+      this.artifactAction(card, artifact.action, artifact.path);
   }
   private artifactAction(card: HTMLElement, label: string, path: string) {
     card
@@ -1688,7 +1667,7 @@ export class MobileChatView extends ItemView {
       entry.component = undefined;
     };
     entry.renderer = new StreamingMarkdownRenderer(bubble, {
-      transform: safeMarkdown,
+      transform: text => safeMarkdown(linkChatFiles(text)),
       enhanceBlock: async (md, target) => {
         if (!entry.component) {
           entry.component = this.addChild(new Component());
@@ -2692,6 +2671,14 @@ export class MobileChatView extends ItemView {
   }
   private history() {
     if (this.agent) new PhoneHistory(this, this.agent).open();
+  }
+  private openChatNoteLink(event: MouseEvent) {
+    const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>("a.internal-link");
+    if (!link) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const path = link.dataset.href || link.getAttribute("href");
+    if (path) void this.readNote(path);
   }
   async readNote(path: string, resultAgentId?: string) {
     const agent = resultAgentId ? undefined : this.plugin.client.description?.agents.find(

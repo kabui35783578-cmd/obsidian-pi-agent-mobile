@@ -6,6 +6,7 @@ import {
   greeting,
   isPrivateHost,
   isSameDay,
+  linkChatFiles,
   plainPreview,
   presentMessage,
   safeRemoteMarkdown,
@@ -45,39 +46,30 @@ test("a single note next to an expense opens the record", () => {
   }
 });
 
-test("note wikilink becomes a file card and readable prose", () => {
-  const segments = presentMessage(
-    "已写入，并已重新读取 [[日程/近期待办.md]]。\n之后有新的待办，我会继续更新这一篇。",
-  );
-  const texts = segments
-    .filter((segment) => segment.type === "text")
-    .map((segment) => (segment.type === "text" ? segment.text : ""));
-  assert.match(texts.join("\n"), /已写入，并已重新读取这份笔记/);
-  assert.match(texts.join("\n"), /继续更新这一篇/);
-  assert.doesNotMatch(texts.join("\n"), /\[\[/);
-  const card = segments.find((segment) => segment.type === "artifact");
-  assert.ok(card && card.type === "artifact" && card.artifact.kind === "file");
-  if (card?.type === "artifact" && card.artifact.kind === "file") {
-    assert.equal(card.artifact.name, "近期待办.md");
-    assert.equal(card.artifact.path, "日程/近期待办.md");
-    assert.equal(card.artifact.subtitle, "日程／近期待办");
-    assert.equal(card.artifact.action, "打开笔记");
-  }
+test("one note stays inline without splitting the reply into multiple bubbles", () => {
+  const text = "已写入，并已重新读取 [[日程/近期待办.md]]。\n之后有新的待办，我会继续更新这一篇。";
+  assert.deepEqual(presentMessage(text), [{ type: "text", text }]);
 });
 
-test("code path and completed write tool agree on one file card", () => {
-  const segments = presentMessage(
-    "已创建并复核完成。 **文件路径**：`Survival/world.md`",
+test("file paths, aliases and relative Markdown links stay clickable in the same bubble", () => {
+  const text = "已创建：`Survival/world.md`、日程/今日.md、[复盘](资料/本周%20复盘.md \"周报\") 和 [[日程/今日.md|今天]]。";
+  const [segment] = presentMessage(
+    text,
     [{ name: "vault_write", status: "completed", detail: "Survival/world.md" }],
   );
-  const cards = segments.filter((segment) => segment.type === "artifact");
-  assert.equal(cards.length, 1);
-  const prose = segments
-    .filter((segment) => segment.type === "text")
-    .map((segment) => (segment.type === "text" ? segment.text : ""))
-    .join("");
-  assert.match(prose, /已创建并复核完成/);
-  assert.doesNotMatch(prose, /`|文件路径|\*\*/);
+  assert.deepEqual(segment, { type: "text",
+    text: "已创建：[[Survival/world.md|world.md]]、[[日程/今日.md|日程/今日.md]]、[[资料/本周 复盘.md|复盘]] 和 [[日程/今日.md|今天]]。" });
+});
+
+test("code examples, URLs and unmentioned tool files keep their existing presentation", () => {
+  const text = [
+    "外部地址 https://example.com/readme.md 和 [文档](https://example.com/guide.md)。",
+    "~~~md", "示例.md `目录/示例.md` [[笔记]]", "~~~",
+    "    代码示例.md", "回复没有引用工具文件。",
+  ].join("\n");
+  assert.equal(linkChatFiles(text), text);
+  assert.deepEqual(presentMessage(text, [{ name: "vault_write", status: "completed", detail: "没提到.md" }]),
+    [{ type: "text", text }]);
 });
 
 test("ordinary chat stays prose", () => {
