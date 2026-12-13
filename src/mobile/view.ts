@@ -138,6 +138,11 @@ export class MobileChatView extends ItemView {
   private pendingSendRow?: HTMLElement;
   private checklistEl?: HTMLUListElement;
   private streamFrame?: number;
+  private lastStreamPaint = 0;
+  private searchFrame?: number;
+  private timelineResize?: ResizeObserver;
+  private lastChecklist?: RunProgress["checklist"];
+  private nativeSizing = false;
   private dirtyStreams = new Set<string>();
   private streams = new Map<string, { text: string; seq: number; finished?: boolean }>();
   private streamNodes = new Map<
@@ -218,6 +223,7 @@ export class MobileChatView extends ItemView {
     this.shownAttachment = undefined;
     const el = this.contentEl;
     el.empty();
+    this.nativeSizing = el.ownerDocument.defaultView?.CSS.supports("field-sizing", "content") ?? false;
     el.addClass("pi-agent-view", "pi-phone-view");
     this.today = new PhoneToday(el, this.app, this.plugin.client, this.createNavigation(el), (id) => {
       this.today?.close(false);
@@ -243,7 +249,13 @@ export class MobileChatView extends ItemView {
       type: "search",
       attr: { placeholder: "搜索助手或聊天", "aria-label": "搜索助手或聊天" },
     });
-    this.homeSearch.addEventListener("input", () => this.renderHome());
+    this.homeSearch.addEventListener("input", () => {
+      if (this.searchFrame !== undefined) return;
+      this.searchFrame = el.ownerDocument.defaultView!.requestAnimationFrame(() => {
+        this.searchFrame = undefined;
+        if (!this.closed && this.homeMode) this.renderHome();
+      });
+    });
     this.homeList = this.home.createDiv({ cls: "pi-phone-home-list" });
     this.homeContacts = this.homeList.createDiv({ cls: "pi-phone-home-contacts" });
     this.homeRows = this.homeContacts.createDiv({
@@ -277,7 +289,7 @@ export class MobileChatView extends ItemView {
     });
     this.homeInput.addEventListener("input", () => {
       this.resizeHomeInput();
-      this.controls();
+      this.updateHomeSend(Boolean(this.plugin.client.description?.agents?.length));
     });
     this.homeSend = iconButton(
       homeLine,
@@ -311,7 +323,22 @@ export class MobileChatView extends ItemView {
       "pi-phone-round pi-phone-latest",
     );
     this.scrollButton.hidden = true;
-    this.timeline.addEventListener("scroll", () => this.updateScrollButton());
+    this.timeline.addEventListener("scroll", () => this.updateScrollButton(), { passive: true });
+    // Keep the last message visible across keyboard and multiline composer changes.
+    const Observer = el.ownerDocument.defaultView?.ResizeObserver;
+    if (Observer) {
+      let lastHeight = 0;
+      this.timelineResize = new Observer(() => {
+        const height = this.timeline.clientHeight;
+        if (!this.homeMode && height && lastHeight && height !== lastHeight) {
+          if (this.timeline.scrollHeight - this.timeline.scrollTop - lastHeight <= 100)
+            this.timeline.scrollTop = this.timeline.scrollHeight;
+          this.updateScrollButton();
+        }
+        lastHeight = height;
+      });
+      this.timelineResize.observe(this.timeline);
+    }
     this.interactionEl = this.footer.createDiv({ cls: "pi-interaction-dock" });
     this.interactionEl.hidden = true;
     const composer = this.footer.createDiv({ cls: "pi-chat-composer" });
@@ -344,7 +371,7 @@ export class MobileChatView extends ItemView {
       clearTimeout(this.draftTimer);
       this.draftTimer = setTimeout(persistDraft, 180);
       this.resizeInput();
-      this.controls();
+      this.updateSendButton();
     });
     this.registerDomEvent(el.ownerDocument, "visibilitychange", () => {
       if (el.ownerDocument.hidden && this.draftTimer) persistDraft();
@@ -373,6 +400,9 @@ export class MobileChatView extends ItemView {
     else this.welcome();
   }
   async onClose() {
+    this.timelineResize?.disconnect();
+    if (this.searchFrame !== undefined) this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.searchFrame);
+    this.searchFrame = undefined;
     this.contactFeedback?.dispose();
     this.contactMotion?.dispose();
     this.pendingHomeRender = this.pendingRecentPrefetch = false;
@@ -523,6 +553,38 @@ export class MobileChatView extends ItemView {
       Boolean(conversation && this.activeInteractions(conversation.id).length > 0),
     );
   }
+  private updateHomeSend(hasAgent: boolean) {
+    const disabled = !this.plugin.client.connected || this.sending || this.submittingFromHome ||
+      !hasAgent || !this.homeInput.value.trim();
+    if (disabled !== this.homeSend.disabled) this.homeSend.disabled = disabled;
+  }
+  private updateSendButton() {
+    const client = this.plugin.client;
+    const running = this.conversation?.status === "running";
+    const draft = this.input.value.trim();
+    const guiding =
+      running &&
+      Boolean(draft) &&
+      !this.attachment &&
+      !this.imageAttachment &&
+      !parseSlash(draft);
+    const showStop = running && !guiding;
+    if (showStop !== this.previousRunning) {
+      setIcon(this.sendButton, showStop ? "square" : "arrow-up");
+      this.previousRunning = showStop;
+    }
+    const label = showStop ? "停止电脑任务" : guiding ? "补充到当前任务" : "发送给电脑";
+    if (this.sendButton.getAttribute("aria-label") !== label) this.sendButton.setAttribute("aria-label", label);
+    const disabled =
+      !client.connected ||
+      this.sending ||
+      !this.conversation ||
+      (!running && this.pendingSends.has(this.conversation.id) && !this.outbox()) ||
+      Boolean(this.conversation.archive) ||
+      Boolean(this.conversation.background || this.conversation.execution) ||
+      (!running && !draft && !this.attachment && !this.imageAttachment && !this.outbox());
+    if (this.sendButton.disabled !== disabled) this.sendButton.disabled = disabled;
+  }
   private controls() {
     if (!this.statusEl) return;
     const client = this.plugin.client;
@@ -541,32 +603,8 @@ export class MobileChatView extends ItemView {
     host?.setAttribute("title", client.status);
     const identityStatus = this.header.querySelector<HTMLElement>(".pi-phone-identity-status");
     if (identityStatus) identityStatus.hidden = this.conversation?.status !== "running";
-    const running = this.conversation?.status === "running";
-    const draft = this.input.value.trim();
-    const guiding =
-      running &&
-      Boolean(draft) &&
-      !this.attachment &&
-      !this.imageAttachment &&
-      !parseSlash(draft);
-    const showStop = running && !guiding;
     this.updateResponseStatus();
-    if (showStop !== this.previousRunning) {
-      setIcon(this.sendButton, showStop ? "square" : "arrow-up");
-      this.previousRunning = showStop;
-    }
-    this.sendButton.setAttribute(
-      "aria-label",
-      showStop ? "停止电脑任务" : guiding ? "补充到当前任务" : "发送给电脑",
-    );
-    this.sendButton.disabled =
-      !client.connected ||
-      this.sending ||
-      !this.conversation ||
-      (!running && this.pendingSends.has(this.conversation.id) && !this.outbox()) ||
-      Boolean(this.conversation.archive) ||
-      Boolean(this.conversation.background || this.conversation.execution) ||
-      (!running && !draft && !this.attachment && !this.imageAttachment && !this.outbox());
+    this.updateSendButton();
     this.input.disabled =
       this.sending ||
       Boolean(this.conversation?.background || this.conversation?.execution);
@@ -584,8 +622,7 @@ export class MobileChatView extends ItemView {
       if (this.homeInput.placeholder !== homePlaceholder)
         this.homeInput.placeholder = homePlaceholder;
       this.homeInput.disabled = this.submittingFromHome;
-      this.homeSend.disabled =
-        !client.connected || this.sending || this.submittingFromHome || !agent || !this.homeInput.value.trim();
+      this.updateHomeSend(Boolean(agent));
       this.homeSend.setAttribute(
         "aria-label",
         agent ? "发送给" + agent.name : "发送",
@@ -741,7 +778,7 @@ export class MobileChatView extends ItemView {
       this.limit = 60;
       this.setScreen(false);
       this.resizeInput();
-      this.renderMessages();
+      this.renderMessages(previousId === id ? "refresh" : "open");
       this.interactions = [];
       this.renderInteractions();
       void this.refreshInteractions(id);
@@ -928,7 +965,7 @@ export class MobileChatView extends ItemView {
       (c as any).messageOffset = older.messageOffset;
       c.delegations = [...(older.delegations ?? []), ...(c.delegations ?? [])];
       this.limit = c.messages.length;
-      this.renderMessages();
+      this.renderMessages("prepend");
     } catch (e) {
       this.fail(e);
     }
@@ -1158,20 +1195,17 @@ export class MobileChatView extends ItemView {
         .catch((e) => this.fail(e));
     }
   }
-  private renderMessages() {
+  private renderMessages(mode: "refresh" | "prepend" | "open" = "refresh") {
     const c = this.conversation;
     if (!c) return;
     if (this.settings) { this.messagesDirty = true; return; }
     this.messagesDirty = false;
     this.markdownCache.reset(c.id);
     const retained = new Set<string>();
-    const follow =
-      this.timeline.scrollHeight -
-        this.timeline.scrollTop -
-        this.timeline.clientHeight <
-      100;
-    const previousHeight = this.timeline.scrollHeight,
-      previousTop = this.timeline.scrollTop;
+    const previousTop = this.timeline.scrollTop;
+    const previousHeight = this.timeline.scrollHeight;
+    const follow = mode === "open" || (mode === "refresh" &&
+      previousHeight - previousTop - this.timeline.clientHeight < 100);
     const wanted=new Set([...(c.delegations??[]).map(r=>r.conversationId),...this.incoming.map(r=>r.conversationId)]);
     for(const [id,view] of this.delegationViews)if(!wanted.has(id)){view.dispose();this.delegationViews.delete(id);}
     const offset = (c as any).messageOffset ?? 0;
@@ -1348,32 +1382,29 @@ export class MobileChatView extends ItemView {
       cls: "pi-working-checklist",
       attr: { hidden: "" },
     });
-    renderWorkingChecklist(
-      this.checklistEl,
-      c.status === "running" ? c.progress?.checklist : undefined,
-    );
+    this.lastChecklist = c.status === "running" ? c.progress?.checklist : undefined;
+    renderWorkingChecklist(this.checklistEl, this.lastChecklist);
     this.markdownCache.retain(retained);
     if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
-    else
-      this.timeline.scrollTop = Math.max(
-        0,
-        previousTop + this.timeline.scrollHeight - previousHeight,
-      );
+    else if (mode === "prepend")
+      this.timeline.scrollTop = Math.max(0, previousTop + this.timeline.scrollHeight - previousHeight);
+    else this.timeline.scrollTop = previousTop;
     this.updateScrollButton();
   }
   private updateProgress(progress?: RunProgress) {
     if (!this.checklistEl?.isConnected || this.homeMode || this.settings) return;
+    const checklist = this.conversation?.status === "running" ? progress?.checklist : undefined;
+    if (sameConversationData(this.lastChecklist, checklist)) return;
+    this.lastChecklist = checklist;
     const follow =
       this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight < 100;
-    renderWorkingChecklist(
-      this.checklistEl,
-      this.conversation?.status === "running" ? progress?.checklist : undefined,
-    );
+    renderWorkingChecklist(this.checklistEl, checklist);
     if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
   }
   private updateScrollButton() {
-    this.scrollButton.hidden = this.homeMode ||
+    const hidden = this.homeMode ||
       this.timeline.scrollHeight - this.timeline.scrollTop - this.timeline.clientHeight <= 100;
+    if (hidden !== this.scrollButton.hidden) this.scrollButton.hidden = hidden;
   }
   private clearCollaboration() {
     for(const view of this.delegationViews.values())view.dispose();
@@ -1604,8 +1635,16 @@ export class MobileChatView extends ItemView {
     if (this.streamFrame !== undefined || this.closed || this.homeMode || this.settings) return;
     const win = this.timeline?.ownerDocument.defaultView;
     if (!win) return;
-    this.streamFrame = win.requestAnimationFrame(() => {
+    this.streamFrame = win.requestAnimationFrame((now) => {
       this.streamFrame = undefined;
+      // Markdown parsing reads the whole response. Merge deltas on long replies.
+      const length = this.streams.get(this.conversation?.id ?? "")?.text.length ?? 0;
+      const interval = length > 16000 ? 48 : length > 4000 ? 30 : 0;
+      if (now - this.lastStreamPaint < interval && this.dirtyStreams.size) {
+        this.scheduleStream();
+        return;
+      }
+      this.lastStreamPaint = now;
       this.flushStreams();
     });
   }
@@ -1626,7 +1665,7 @@ export class MobileChatView extends ItemView {
     }
     this.dirtyStreams.clear();
     if (changed && follow) this.timeline.scrollTop = this.timeline.scrollHeight;
-    if (changed) this.updateScrollButton();
+    else if (changed) this.updateScrollButton();
   }
   private ensureStreamNode(id: string, text = "") {
     const existing = this.streamNodes.get(id);
@@ -2043,7 +2082,7 @@ export class MobileChatView extends ItemView {
     this.controls();
   }
   private resizeInput() {
-    if (!this.input) return;
+    if (this.nativeSizing || !this.input) return;
     this.input.style.height = "auto";
     this.input.style.height =
       Math.min(120, Math.max(38, this.input.scrollHeight)) + "px";
@@ -2194,7 +2233,7 @@ export class MobileChatView extends ItemView {
       this.summaries = list;
       this.summariesLoaded = true;
       if (this.homeMode && changed) this.renderHomeWhenStill();
-      if (this.homeMode && !this.settings) this.prefetchRecent(list);
+      if (this.homeMode && !this.settings && !this.today?.isOpen) this.prefetchRecent(list);
     } catch (error) {
       if (revision === this.homeRevision && this.homeMode) this.fail(error);
     }
@@ -2211,7 +2250,7 @@ export class MobileChatView extends ItemView {
     });
     setTimeout(async () => {
       for (const id of ids) {
-        if (this.closed || !this.homeMode || this.settings || revision !== this.prefetchRevision) return;
+        if (this.closed || !this.homeMode || this.settings || this.today?.isOpen || revision !== this.prefetchRevision) return;
         if (this.contactMotion?.scrolling) {
           this.pendingRecentPrefetch = true;
           return;
@@ -2389,7 +2428,7 @@ export class MobileChatView extends ItemView {
     return this.pinnedAgents(agents)[0] ?? agents.find((agent) => agent.role === "manager") ?? agents[0];
   }
   private resizeHomeInput() {
-    if (!this.homeInput) return;
+    if (this.nativeSizing || !this.homeInput) return;
     this.homeInput.style.height = "auto";
     this.homeInput.style.height =
       Math.min(120, Math.max(38, this.homeInput.scrollHeight)) + "px";

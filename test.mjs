@@ -223,7 +223,7 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     plugin: { client: { connected: true, status: "已连接", credential: {} } },
     conversation: { id: "c1", status: "running", archive: undefined },
     input: { value: "", disabled: false, placeholder: "" },
-    sendButton: { disabled: true, setAttribute(k, v) { attrs[k] = v; } },
+    sendButton: { disabled: true, getAttribute(k) { return attrs[k]; }, setAttribute(k, v) { attrs[k] = v; } },
     attachmentEl: { empty() {} },
     pendingSends: new Map(),
     outbox: () => undefined,
@@ -243,4 +243,42 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
   assert.equal(icons.at(-1), "arrow-up");
   assert.equal(attrs["aria-label"], "补充到当前任务");
   assert.equal(view.sendButton.disabled, false);
+});
+
+test("long streams coalesce paints and preserve the reader's position", async () => {
+  const { build } = await import("esbuild");
+  const output = await build({
+    entryPoints: ["src/mobile/view.ts"], bundle: true, platform: "browser",
+    format: "cjs", external: ["obsidian"], write: false,
+  });
+  const module = { exports: {} };
+  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  runInNewContext(output.outputFiles[0].text, {
+    module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder, require: () => api,
+  });
+  const view = Object.create(module.exports.MobileChatView.prototype);
+  const frames = [], paints = [];
+  const win = { requestAnimationFrame(fn) { return frames.push(fn); } };
+  const timeline = { ownerDocument: { defaultView: win }, scrollTop: 190, scrollHeight: 2000, clientHeight: 600 };
+  const stream = { text: "x".repeat(17000) };
+  Object.assign(view, {
+    conversation: { id: "a" }, lastStreamPaint: 100, timeline, scrollButton: { hidden: true },
+    streams: new Map([["a", stream]]), dirtyStreams: new Set(["a"]), delegationViews: new Map(),
+    streamNodes: new Map([["a", { row: {}, shown: "", renderer: { isConnected: true, update(text) { paints.push(text); } } }]]),
+  });
+  view.scheduleStream();
+  view.scheduleStream();
+  assert.equal(frames.length, 1);
+  frames.shift()(116);
+  assert.equal(paints.length, 0);
+  stream.text += "end";
+  frames.shift()(150);
+  assert.deepEqual(paints, [stream.text]);
+  assert.equal(timeline.scrollTop, 190);
+  assert.equal(view.scrollButton.hidden, false);
+  timeline.scrollTop = 1390;
+  stream.text += "!";
+  view.dirtyStreams.add("a");
+  view.flushStreams();
+  assert.equal(timeline.scrollTop, timeline.scrollHeight);
 });

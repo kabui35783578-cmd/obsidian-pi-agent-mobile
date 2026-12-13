@@ -3,6 +3,7 @@ import { iconButton, toolLabel } from "../plugin/ui-elements.ts";
 import type { Conversation, ConversationSummary } from "../shared/types.ts";
 import { safeRemoteMarkdown } from "./artifacts.ts";
 import type { MobileClient } from "./client.ts";
+import { sameConversationData } from "./conversation-cache.ts";
 import { TodayActivityIndex, type TodayActivity, type TodayResult, type TodayRunning, type TodayTodo, type TodayTodos } from "./today-data.ts";
 
 import { renderTodayTimeline, todayTimelineIcon, type TodayTimelineItem } from "./today-timeline.ts";
@@ -25,12 +26,14 @@ export class PhoneToday {
   private activityTimer?: ReturnType<typeof setTimeout>;
   private pending = new Set<string>();
   private screen?: HTMLElement;
+  private lastList?: unknown[];
+  private renderFrame?: number;
+  private badgeCount = -1;
   private body?: HTMLElement;
   private back?: HTMLButtonElement;
   private title?: HTMLElement;
   private detail?: Component;
   private lastListTop = 0;
-  private animateHero = false;
   private heroMotion?: IntersectionObserver;
   private timeline?: ReturnType<typeof renderTodayTimeline>;
 
@@ -50,7 +53,7 @@ export class PhoneToday {
       this.clearActivityTimer();
       return;
     }
-    if (!this.activityTimer) this.activityTimer = setTimeout(() => {
+    if (this.screen && !this.activityTimer) this.activityTimer = setTimeout(() => {
       this.activityTimer = undefined;
       void this.refreshActivity();
     }, 180);
@@ -76,7 +79,6 @@ export class PhoneToday {
     this.tabs.chat.removeAttribute("aria-current");
     this.tabs.tasks.setAttribute("aria-current", "page");
     this.lastListTop = 0;
-    this.animateHero = true;
     this.render();
     this.back.focus({ preventScroll: true });
     void this.refreshTodos();
@@ -102,6 +104,11 @@ export class PhoneToday {
   close(restoreFocus = true) {
     this.clearDetail();
     this.clearHero();
+    this.clearActivityTimer();
+    this.activityRevision++;
+    if (this.renderFrame !== undefined) this.root.ownerDocument.defaultView?.cancelAnimationFrame(this.renderFrame);
+    this.renderFrame = undefined;
+    this.lastList = undefined;
     this.screen?.remove();
     this.screen = this.body = this.title = this.back = undefined;
     this.root.removeClass("is-today-open");
@@ -123,6 +130,7 @@ export class PhoneToday {
   }
 
   private clearDetail() {
+    if (this.detail) this.lastList = undefined;
     this.detail?.unload();
     this.detail = undefined;
   }
@@ -160,7 +168,7 @@ export class PhoneToday {
       if (revision !== this.taskRevision) return;
       this.todosError = errorMessage(error);
     }
-    this.render();
+    this.scheduleRender();
   }
 
   private async refreshActivity() {
@@ -185,7 +193,7 @@ export class PhoneToday {
       if (!current()) return;
       this.activityError = errorMessage(error);
     }
-    this.render();
+    this.scheduleRender();
   }
 
   private async complete(todo: TodayTodo) {
@@ -227,10 +235,23 @@ export class PhoneToday {
     this.timeline = undefined;
   }
 
+  private scheduleRender() {
+    const win = this.root.ownerDocument.defaultView;
+    if (!this.body || !win) return this.render();
+    if (this.renderFrame !== undefined) return;
+    this.renderFrame = win.requestAnimationFrame(() => {
+      this.renderFrame = undefined;
+      this.render();
+    });
+  }
+
   private render() {
     const pending = this.client.connected ? this.todos?.total ?? 0 : 0;
-    this.tabs.tasks.toggleAttribute("data-pending", pending > 0);
-    this.tabs.tasks.setAttribute("aria-label", pending ? `Tasks，${pending} 项待办` : "Tasks");
+    if (this.badgeCount !== pending) {
+      this.badgeCount = pending;
+      this.tabs.tasks.toggleAttribute("data-pending", pending > 0);
+      this.tabs.tasks.setAttribute("aria-label", pending ? `Tasks，${pending} 项待办` : "Tasks");
+    }
     const body = this.body;
     if (!body) return;
     if (this.detail) {
@@ -238,6 +259,12 @@ export class PhoneToday {
       if (chat) chat.disabled = !this.client.connected;
       return;
     }
+    // Tool and connection events often carry no change to the visible list.
+    const snapshot = [this.previousDay, this.client.connected, this.client.description?.mobileTodayTodos,
+      this.todos, this.activity, this.todosError, this.activityError, this.writeError,
+      [...this.pending], this.client.description?.agents?.map(({ id, name }: { id: string; name: string }) => [id, name])];
+    if (sameConversationData(this.lastList, snapshot)) return;
+    this.lastList = snapshot;
     const active = body.ownerDocument.activeElement;
     const focus = active && body.contains(active) ? active.getAttribute("data-today-focus") : undefined;
     const scrollTop = body.scrollTop;
@@ -319,10 +346,6 @@ export class PhoneToday {
   private renderHero(body: HTMLElement, selectedNode?: string) {
     const day = this.todayDate();
     const hero = body.createDiv({ cls: "pi-phone-today-hero" });
-    if (this.animateHero) {
-      hero.addClass("is-entering");
-      this.animateHero = false;
-    }
     const top = hero.createDiv({ cls: "pi-phone-today-hero-top" });
     const date = top.createEl("time", { cls: "pi-phone-today-date" });
     date.dateTime = this.todos?.date ?? [
@@ -335,9 +358,15 @@ export class PhoneToday {
     const face = art.createDiv({ cls: "pi-phone-today-hero-face" });
     const Observer = body.ownerDocument.defaultView?.IntersectionObserver;
     if (Observer) {
-      this.heroMotion = new Observer(([entry]) => face.classList.toggle("is-visible", entry.isIntersecting), { root: body });
+      this.heroMotion = new Observer((entries) => {
+        for (const entry of entries) entry.target.classList.toggle("is-visible", entry.isIntersecting);
+      }, { root: body });
       this.heroMotion.observe(face);
-    } else face.classList.add("is-visible");
+      this.heroMotion.observe(hero);
+    } else {
+      face.classList.add("is-visible");
+      hero.classList.add("is-visible");
+    }
     const stats = hero.createDiv({ cls: "pi-phone-today-stats" });
     const groups = [
       { kind: "results", label: "已完成", count: this.activity?.results.length },

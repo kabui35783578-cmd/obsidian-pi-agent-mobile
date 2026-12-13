@@ -172,7 +172,7 @@ export function renderTodayTimeline(
     const isPending = item.status === "pending";
     const status = item.status === "done" ? item.time || "已完成" : isPending ? "待办" : "进行中";
     const group = draw(svg, "g", {
-      class: "pi-phone-today-node", role: "button", tabindex: 0,
+      class: "pi-phone-today-node", role: "button", tabindex: 0, "aria-pressed": "false",
       "data-today-focus": "timeline:" + item.key,
       "aria-controls": detailId,
       "aria-label": item.title + "，" + status + (index === latest ? "，最新完成" : ""),
@@ -223,9 +223,26 @@ export function renderTodayTimeline(
   let viewport = 0;
   let lastScrollLeft = 0;
 
+  // Points are sorted by x. Keep scroll work proportional to the visible range.
+  function lowerBound(value: number, key: "left" | "x") {
+    let lo = 0, hi = points.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (points[mid][key] < value) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  let from = 0, to = 0;
   function updateFocus(index: number, left: number, animate = false) {
     svg.classList.toggle("has-focus-motion", animate);
     if (focused !== index || !detailTitle.textContent) {
+      nodes[focused].classList.remove("is-focused");
+      nodes[focused].setAttribute("aria-pressed", "false");
+      nodes[index].classList.add("is-focused");
+      nodes[index].setAttribute("aria-pressed", "true");
+      const selected = points[index];
+      ripple.style.transform = "translate(" + selected.x + "px," + selected.y + "px)";
       const item = items[index];
       const status = item.status === "done" ? "已完成" : item.status === "pending" ? "待办" : "进行中";
       detailTitle.setText(item.title || "事项");
@@ -234,14 +251,17 @@ export function renderTodayTimeline(
     focused = index;
     lastScrollLeft = left;
     const center = max ? PAD + left / max * span : points[index].x;
-    nodes.forEach((node, position) => {
-      const strength = Math.max(0, 1 - Math.abs(points[position].x - center) / (viewport * .5));
-      node.style.opacity = (.3 + .7 * strength ** 2).toFixed(3);
-      node.classList.toggle("is-focused", position === index);
-      node.setAttribute("aria-pressed", String(position === index));
-    });
-    const selected = points[index];
-    ripple.style.transform = "translate(" + selected.x + "px," + selected.y + "px)";
+    const start = lowerBound(center - viewport / 2, "x");
+    const end = lowerBound(center + viewport / 2, "x");
+    for (let i = from; i < to; i++) {
+      if (i < start || i >= end) nodes[i].style.removeProperty("opacity");
+    }
+    from = start;
+    to = end;
+    for (let i = from; i < to; i++) {
+      const strength = 1 - Math.abs(points[i].x - center) / (viewport * .5);
+      nodes[i].style.opacity = (.3 + .7 * strength ** 2).toFixed(3);
+    }
   }
 
   function resize() {
@@ -267,10 +287,8 @@ export function renderTodayTimeline(
       if (!max) return;
       const left = scroller.scrollLeft;
       if (Math.abs(left - lastScrollLeft) < .5) return;
-      let closest = 0;
-      for (let index = 1; index < points.length; index++) {
-        if (Math.abs(points[index].left - left) < Math.abs(points[closest].left - left)) closest = index;
-      }
+      let closest = Math.min(lowerBound(left, "left"), points.length - 1);
+      if (closest && left - points[closest - 1].left <= points[closest].left - left) closest--;
       updateFocus(closest, left, true);
     });
   }, { passive: true });
