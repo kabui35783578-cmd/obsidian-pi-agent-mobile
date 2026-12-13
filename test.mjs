@@ -216,6 +216,7 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     statusEl: { toggleClass() {}, hidden: false },
     statusTitle: { textContent: "", setText(v) { this.textContent = v; } },
     statusText: { textContent: "", hidden: false, setText(v) { this.textContent = v; } },
+    bottomNav: { hidden: false },
     retryButton: { hidden: true },
     header: { querySelector: () => null },
     responseStatus: null,
@@ -231,6 +232,10 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     previousRunning: undefined,
   });
   view.controls();
+  assert.equal(view.bottomNav.hidden, true);
+  view.plugin.client.description = {};
+  view.controls();
+  assert.equal(view.bottomNav.hidden, false);
   assert.equal(icons.at(-1), "square");
   assert.equal(attrs["aria-label"], "停止电脑任务");
   view.input.value = "再补充一条要求";

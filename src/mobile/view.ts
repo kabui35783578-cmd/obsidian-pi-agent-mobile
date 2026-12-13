@@ -163,7 +163,7 @@ export class MobileChatView extends ItemView {
   private homeAgents = new Map<string, AgentRecord>();
   private homePinned: AgentRecord[] = [];
   private homePins?: { key: string; grid: HTMLElement };
-  private homeToday?: HTMLButtonElement;
+  private bottomNav!: HTMLElement;
   private homeEmpty?: HTMLElement;
   private homeSearch!: HTMLInputElement;
   private settingsTrigger?: HTMLElement;
@@ -219,7 +219,7 @@ export class MobileChatView extends ItemView {
     const el = this.contentEl;
     el.empty();
     el.addClass("pi-agent-view", "pi-phone-view");
-    this.today = new PhoneToday(el, this.app, this.plugin.client, (id) => {
+    this.today = new PhoneToday(el, this.app, this.plugin.client, this.createNavigation(el), (id) => {
       this.today?.close(false);
       void this.openConversation(id);
     }, (path, agentId) => void this.readNote(path, agentId));
@@ -378,7 +378,7 @@ export class MobileChatView extends ItemView {
     this.pendingHomeRender = this.pendingRecentPrefetch = false;
     this.homeEntries.clear();
     this.homeAgents.clear();
-    this.homePins = this.homeToday = this.homeEmpty = undefined;
+    this.homePins = this.homeEmpty = undefined;
     this.avatars.clearChat();
     this.closed = true;
     this.artifacts?.dispose();
@@ -573,6 +573,7 @@ export class MobileChatView extends ItemView {
     this.input.placeholder = this.conversation?.archive
       ? "已归档，点助手名开始新聊天"
       : "问问" + (this.agent?.name ?? "助手") + "…";
+    this.bottomNav.hidden = !client.description;
     if (this.homeDock)
       this.homeDock.hidden = !this.plugin.client.description || !this.homeMode;
     if (this.homeInput && this.homeSend) {
@@ -2047,6 +2048,62 @@ export class MobileChatView extends ItemView {
     this.input.style.height =
       Math.min(120, Math.max(38, this.input.scrollHeight)) + "px";
   }
+  private createNavigation(root: HTMLElement) {
+    const nav = this.bottomNav = root.createEl("nav", {
+      cls: "pi-phone-nav", attr: { "aria-label": "底部导航" },
+    });
+    const tab = (label: string, path: string, run: () => void) => {
+      const button = nav.createEl("button", { attr: { type: "button" } });
+      const svg = root.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const shape = root.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "path");
+      shape.setAttribute("d", path);
+      svg.append(shape);
+      button.append(svg);
+      button.createSpan({ text: label });
+      button.addEventListener("click", () => {
+        this.slashMenu?.close();
+        this.homeSlash?.close();
+        run();
+      });
+      return button;
+    };
+    const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => this.today?.close(false));
+    chat.setAttribute("aria-current", "page");
+    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => this.today?.open());
+    const make = tab("Make", "M9 7V4q0-2 2-2l9 1q2 .2 1.8 2.2l-1.2 10q-.2 2-2.2 1.8l-4-.5M4 7.5l7-.7q2-.2 2.2 1.8l1 10q.2 2-1.8 2.2l-7 .7q-2 .2-2.2-1.8l-1-10Q2 7.7 4 7.5Z", () => this.openMake());
+    make.setAttribute("aria-haspopup", "dialog");
+    return { chat, tasks };
+  }
+
+  private openMake() {
+    const sheet = new PhoneSheet(this.app, "Make");
+    const draft = (icon: string, label: string, prompt: string) =>
+      sheet.action(icon, label, () => {
+        const input = this.homeMode ? this.homeInput : this.input;
+        if (input.disabled || (!this.homeMode && this.conversation?.archive)) {
+          new Notice("请先打开可编辑的聊天");
+          return;
+        }
+        this.today?.close(false);
+        input.value = prompt + input.value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      });
+    draft("file-pen-line", "写笔记", "帮我写一篇笔记，主题是：");
+    draft("file-text", "写文档", "帮我制作一份 Word 文档，内容是：");
+    draft("table", "做表格", "帮我制作一份 Excel 表格，内容是：");
+    draft("presentation", "做演示文稿", "帮我制作一份 PPT，主题是：");
+    if (!this.homeMode && this.conversation?.id && this.plugin.client.description?.artifactWorkspace)
+      sheet.action("files", "查看聊天产物", () => {
+        this.today?.close(false);
+        this.openArtifacts();
+      });
+    sheet.open();
+  }
+
   private setScreen(home: boolean) {
     this.slashMenu?.close();
     this.homeSlash?.close();
@@ -2195,10 +2252,6 @@ export class MobileChatView extends ItemView {
     this.updatePins(featured, latest);
     const rows = this.homeRows;
     const items: HTMLElement[] = [];
-    if (!query && this.today) {
-      this.homeToday ??= this.today.entry(rows);
-      items.push(this.homeToday);
-    }
     const matches = agents.filter(
       (agent) =>
         !featuredIds.has(agent.id) && (!query ||

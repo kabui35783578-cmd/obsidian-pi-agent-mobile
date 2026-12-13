@@ -24,10 +24,6 @@ export class PhoneToday {
   private activityRevision = 0;
   private activityTimer?: ReturnType<typeof setTimeout>;
   private pending = new Set<string>();
-  private entryLabel?: HTMLElement;
-  private entryDay?: HTMLElement;
-  private entryTime?: HTMLTimeElement;
-  private entryButton?: HTMLButtonElement;
   private screen?: HTMLElement;
   private body?: HTMLElement;
   private back?: HTMLButtonElement;
@@ -42,28 +38,10 @@ export class PhoneToday {
     private root: HTMLElement,
     private app: App,
     private client: MobileClient,
+    private tabs: { chat: HTMLButtonElement; tasks: HTMLButtonElement },
     private openChat: (id: string) => void,
     private openNote: (path: string, agentId: string) => void,
   ) {}
-
-  entry(parent: HTMLElement) {
-    const button = parent.createEl("button", {
-      cls: "pi-phone-contact pi-phone-today-entry",
-      attr: { type: "button" },
-    });
-    const avatar = button.createSpan({ cls: "pi-agent-avatar pi-phone-today-avatar", attr: { "aria-hidden": "true" } });
-    avatar.createSpan({ cls: "pi-phone-today-entry-face" });
-    this.entryDay = avatar.createSpan({ cls: "pi-phone-today-entry-day" });
-    const body = button.createDiv({ cls: "pi-phone-contact-body" });
-    const title = body.createDiv({ cls: "pi-phone-contact-title" });
-    title.createEl("strong", { text: "今天" });
-    this.entryTime = title.createEl("time", { attr: { hidden: "" } });
-    this.entryLabel = body.createDiv({ cls: "pi-phone-contact-preview" });
-    button.addEventListener("click", () => this.open());
-    this.entryButton = button;
-    this.renderEntry();
-    return button;
-  }
 
   refresh() {
     this.updateDevice();
@@ -95,6 +73,8 @@ export class PhoneToday {
     }, "pi-phone-round");
     this.body = page.createDiv({ cls: "pi-phone-today-body" });
     this.root.addClass("is-today-open");
+    this.tabs.chat.removeAttribute("aria-current");
+    this.tabs.tasks.setAttribute("aria-current", "page");
     this.lastListTop = 0;
     this.animateHero = true;
     this.render();
@@ -125,7 +105,9 @@ export class PhoneToday {
     this.screen?.remove();
     this.screen = this.body = this.title = this.back = undefined;
     this.root.removeClass("is-today-open");
-    if (restoreFocus) this.entryButton?.focus({ preventScroll: true });
+    this.tabs.tasks.removeAttribute("aria-current");
+    this.tabs.chat.setAttribute("aria-current", "page");
+    if (restoreFocus) this.tabs.chat.focus({ preventScroll: true });
   }
 
   dispose() {
@@ -233,37 +215,6 @@ export class PhoneToday {
     }
   }
 
-  private renderEntry() {
-    const label = this.entryLabel;
-    if (!label || !this.entryDay || !this.entryTime) return;
-
-    const day = String(this.todayDate().getDate());
-    if (this.entryDay.textContent !== day) this.entryDay.setText(day);
-
-    const latest = this.activity?.results[0]?.at;
-    const latestDate = latest ? new Date(latest) : undefined;
-    const time = latestDate && !Number.isNaN(latestDate.getTime()) ? formatTimelineTime.format(latestDate) : "";
-    if (this.entryTime.textContent !== time) this.entryTime.setText(time);
-    this.entryTime.dateTime = time && latest ? latest : "";
-    this.entryTime.hidden = !time;
-
-    const parts = [
-      { kind: "pending", count: this.todos?.total, unit: "项待办" },
-      { kind: "results", count: this.activity?.results.length, unit: "条结果" },
-      { kind: "running", count: this.activity?.running.length, unit: "项进行中" },
-    ].filter((part) => part.count).slice(0, 2);
-    const text = parts.map(({ count, unit }) => count + " " + unit).join(" · ") ||
-      (!this.client.connected ? "电脑未连接" :
-        this.todos && this.activity && !this.todosError && !this.todos.warnings && !this.activityError && !this.activity.partial ? "暂无新事项" : "查看待办和进展");
-    if (label.textContent === text) return;
-    label.empty();
-    if (!parts.length) label.createSpan({ text });
-    parts.forEach(({ kind, count, unit }, index) => {
-      if (index) label.createSpan({ text: " · ", attr: { "aria-hidden": "true" } });
-      label.createSpan({ cls: "pi-phone-today-entry-metric", text: count + " " + unit, attr: { "data-kind": kind } });
-    });
-  }
-
   private todayDate() {
     const parsed = this.todos?.date ? new Date(this.todos.date + "T12:00:00") : undefined;
     return parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date();
@@ -277,7 +228,9 @@ export class PhoneToday {
   }
 
   private render() {
-    this.renderEntry();
+    const pending = this.client.connected ? this.todos?.total ?? 0 : 0;
+    this.tabs.tasks.toggleAttribute("data-pending", pending > 0);
+    this.tabs.tasks.setAttribute("aria-label", pending ? `Tasks，${pending} 项待办` : "Tasks");
     const body = this.body;
     if (!body) return;
     if (this.detail) {
