@@ -250,6 +250,7 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   border-radius: 50%;
   background: var(--pi-offline);
 }
+.pi-phone-host.is-connecting::after { background: var(--pi-secondary); }
 .pi-phone-host.is-connected::after { background: var(--pi-ok); }
 .pi-phone-connection {
   flex: 0 0 auto;
@@ -496,6 +497,25 @@ button.pi-today-item + button.pi-today-item {
   color: var(--pi-ink);
   font-size: 14px;
   font-weight: 600;
+}
+/* Keep the directory footprint during the first sync on a paired phone. */
+.pi-phone-recent.is-loading-contacts::before {
+  content: "";
+  display: block;
+  width: 92px;
+  height: 92px;
+  margin: 14px auto 52px;
+  border-radius: 50%;
+  background: var(--pi-bubble);
+}
+.pi-phone-recent.is-loading-contacts::after {
+  content: "";
+  display: block;
+  height: 288px;
+  background:
+    radial-gradient(circle at 26px 36px, var(--pi-bubble) 24px, transparent 25px) 0 0 / 54px 72px repeat-y,
+    linear-gradient(transparent 19px, var(--pi-bubble) 19px 31px, transparent 31px) 66px 0 / 28% 72px repeat-y,
+    linear-gradient(transparent 42px, var(--pi-bubble) 42px 51px, transparent 51px) 66px 0 / 65% 72px repeat-y;
 }
 .pi-phone-recent {
   display: flex;

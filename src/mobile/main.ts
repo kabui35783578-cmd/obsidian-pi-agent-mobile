@@ -20,6 +20,7 @@ import {
   validateRelay,
   type RemoteCredential,
 } from "../shared/mobile-wire.ts";
+import { readContacts, saveContacts } from "./contact-cache.ts";
 
 const SECRET_KEY = "pi-agent-mobile-connection";
 const AUTO_OPEN_KEY = "pi-agent-mobile-auto-open";
@@ -72,6 +73,9 @@ export default class MobilePlugin extends Plugin {
     this.syncMobileChrome();
   }
   async onload() {
+    // Read the local pairing synchronously before Obsidian can restore the view.
+    // The network handshake runs independently of view creation.
+    void this.restore().catch((error) => new Notice(String(error)));
     this.registerView(MOBILE_VIEW, (leaf) => new MobileChatView(leaf, this));
     this.register(installSwipeNavigation(
       window,
@@ -128,7 +132,10 @@ export default class MobilePlugin extends Plugin {
     this.registerDomEvent(window, "offline", () => {
       this.client.pause();
     });
-    this.register(() => this.client.close());
+    this.register(() => {
+      this.client.close();
+      this.client.credential = undefined;
+    });
     this.app.workspace.onLayoutReady(() => {
       this.syncMobileChrome();
       // Obsidian may restore the chat as the active tab from its saved layout.
@@ -136,7 +143,6 @@ export default class MobilePlugin extends Plugin {
         void this.openChat();
       else if (this.app.workspace.activeLeaf?.view.getViewType() === MOBILE_VIEW)
         void this.leaveChat();
-      void this.restore().catch((error) => new Notice(String(error)));
     });
   }
   private async restore() {
@@ -155,8 +161,13 @@ export default class MobilePlugin extends Plugin {
       try {
         await this.client.connect(value);
       } catch {
-        this.client.resume();
+        if (this.client.credential === value && !document.hidden) this.client.resume();
+        return;
       }
+      // Seed the first launch even when the directory has not been opened yet.
+      const agents = this.client.description?.agents;
+      if (this.client.credential === value && Array.isArray(agents) && !readContacts(this.app, value).length)
+        saveContacts(this.app, value, agents);
     }
   }
   async pair(code: string, name: string) {
@@ -167,6 +178,7 @@ export default class MobilePlugin extends Plugin {
     decodePairCode(code);
     const credential = await this.client.pair(code, name);
     this.app.secretStorage.setSecret(SECRET_KEY, JSON.stringify(credential));
+    saveContacts(this.app, this.client.credential);
     for (const leaf of this.app.workspace.getLeavesOfType(MOBILE_VIEW))
       leaf.detach();
     await this.client.connect(credential);
@@ -184,6 +196,7 @@ export default class MobilePlugin extends Plugin {
     return description;
   }
   forget() {
+    saveContacts(this.app, this.client.credential);
     this.client.close();
     this.app.secretStorage.setSecret(SECRET_KEY, "");
     this.client.credential = undefined;

@@ -31,6 +31,7 @@ export class MobileClient {
   private mux?: RelayMuxClient;
   private relayMode?: "mux" | "legacy";
   private connecting = false;
+  get isConnecting() { return this.connecting; }
   private readonly transport: RemoteTransport;
   constructor(transport: RemoteTransport) {
     this.transport = transport;
@@ -130,6 +131,8 @@ export class MobileClient {
     this.pause();
     const generation = this.generation;
     this.connecting = true;
+    if (this.credential?.hostId !== credential.hostId || this.credential?.deviceId !== credential.deviceId)
+      this.description = undefined;
     this.credential = credential;
     this.relayMode = undefined;
     this.connected = false;

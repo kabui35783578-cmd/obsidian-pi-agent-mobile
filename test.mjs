@@ -216,7 +216,7 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     statusEl: { toggleClass() {}, hidden: false },
     statusTitle: { textContent: "", setText(v) { this.textContent = v; } },
     statusText: { textContent: "", hidden: false, setText(v) { this.textContent = v; } },
-    bottomNav: { hidden: false },
+    homeMode: true, bottomNav: { hidden: false },
     retryButton: { hidden: true },
     header: { querySelector: () => null },
     responseStatus: null,
@@ -232,7 +232,15 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     previousRunning: undefined,
   });
   view.controls();
-  assert.equal(view.bottomNav.hidden, true);
+  assert.equal(view.bottomNav.hidden, false);
+  view.plugin.client.connected = false;
+  view.plugin.client.isConnecting = true;
+  view.controls();
+  assert.equal(view.statusEl.hidden, true);
+  view.plugin.client.isConnecting = false;
+  view.controls();
+  assert.equal(view.statusEl.hidden, false);
+  view.plugin.client.connected = true;
   view.plugin.client.description = {};
   view.controls();
   assert.equal(view.bottomNav.hidden, false);
@@ -281,4 +289,43 @@ test("long streams coalesce paints and preserve the reader's position", async ()
   view.dirtyStreams.add("a");
   view.flushStreams();
   assert.equal(timeline.scrollTop, timeline.scrollHeight);
+});
+
+test("directory preview is isolated by pairing and contains only display fields", async () => {
+  const { readContacts, saveContacts } = await import("./src/mobile/contact-cache.ts");
+  const store = new Map();
+  const app = { loadLocalStorage: k => store.get(k), saveLocalStorage: (k, v) => store.set(k, v) };
+  const pair = { hostId: "desktop", deviceId: "phone" };
+  const agents = [{ id: "a", role: "manager", name: "总管", avatarBuiltinId: "coordinator",
+    description: "private", prompt: "private", path: "private", avatar: "private/file.png" },
+    { id: "b", role: "folder", name: "小红", avatar: "private/file.png" }];
+  saveContacts(app, pair, agents);
+  assert.doesNotMatch(JSON.stringify([...store.values()]), /private/);
+  assert.deepEqual(readContacts(app, pair).map(a => a.avatar), ["builtin:coordinator", "小"]);
+  assert.deepEqual(readContacts(app, { ...pair, deviceId: "other" }), []);
+  assert.deepEqual(readContacts(app, { ...pair, hostId: "other" }), []);
+  saveContacts(app, pair);
+  assert.deepEqual(readContacts(app, pair), []);
+  assert.deepEqual(readContacts({ loadLocalStorage() { throw Error("unavailable"); } }, pair), []);
+});
+
+test("paired cold start has a credential before view registration and never waits for the network", async () => {
+  const module = { exports: {} };
+  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  runInNewContext(bundle, {
+    module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder, atob, URL,
+    require: () => api,
+  });
+  const plugin = new module.exports.default();
+  const pair = { endpoint: "https://example.invalid", deviceId: webcrypto.randomUUID(),
+    hostId: webcrypto.randomUUID(), secret: Buffer.alloc(32).toString("base64url") };
+  plugin.app = { secretStorage: { getSecret: () => JSON.stringify(pair) } };
+  plugin.client.connect = () => new Promise(() => {});
+  const registered = new Error("registration reached");
+  plugin.registerView = () => {
+    assert.equal(plugin.client.credential?.hostId, pair.hostId);
+    assert.equal(plugin.client.connected, false);
+    throw registered;
+  };
+  await assert.rejects(plugin.onload(), error => error === registered);
 });
