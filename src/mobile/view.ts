@@ -45,6 +45,7 @@ import type {
 } from "../shared/chat-interaction.ts";
 import { errorText } from "../shared/types.ts";
 import { renderAssistantModel } from "./assistant-model.ts";
+import { PhoneConnections } from "./connections-view.ts";
 import { PhoneToday } from "./today-view.ts";
 import type { AgentPermissions } from "../shared/permissions.ts";
 import type {
@@ -191,6 +192,8 @@ export class MobileChatView extends ItemView {
   private markdownCache: MarkdownCache;
   private avatars: PhoneAvatars;
   private today?: PhoneToday;
+  private connections?: PhoneConnections;
+  get connectionsOpen() { return Boolean(this.connections?.isOpen); }
   private artifacts?: PhoneArtifactView;
   private artifactActivity = new Map<string, Map<string, MobileArtifactActivity>>();
   private liveArtifactCards?: HTMLElement;
@@ -413,6 +416,8 @@ export class MobileChatView extends ItemView {
     this.closed = true;
     this.artifacts?.dispose();
     this.artifacts = undefined;
+    this.connections?.close(false);
+    this.connections = undefined;
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
@@ -2115,45 +2120,23 @@ export class MobileChatView extends ItemView {
       });
       return button;
     };
-    const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => this.today?.close(false));
+    const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => { this.connections?.close(false); this.today?.close(false); });
     chat.setAttribute("aria-current", "page");
-    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => this.today?.open());
-    const make = tab("Make", "M9 7V4q0-2 2-2l9 1q2 .2 1.8 2.2l-1.2 10q-.2 2-2.2 1.8l-4-.5M4 7.5l7-.7q2-.2 2.2 1.8l1 10q.2 2-1.8 2.2l-7 .7q-2 .2-2.2-1.8l-1-10Q2 7.7 4 7.5Z", () => this.openMake());
-    make.setAttribute("aria-haspopup", "dialog");
+    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => { this.connections?.close(false); this.today?.open(); });
+    const make = tab("Make", "M9 7V4q0-2 2-2l9 1q2 .2 1.8 2.2l-1.2 10q-.2 2-2.2 1.8l-4-.5M4 7.5l7-.7q2-.2 2.2 1.8l1 10q.2 2-1.8 2.2l-7 .7q-2 .2-2.2-1.8l-1-10Q2 7.7 4 7.5Z", () => {
+      if (this.connectionsOpen) return;
+      this.today?.close(false);
+      this.connections?.open();
+    });
+    this.connections = new PhoneConnections(root, this.app, this.plugin.reminders, { chat, make });
     return { chat, tasks };
-  }
-
-  private openMake() {
-    const sheet = new PhoneSheet(this.app, "Make");
-    const draft = (icon: string, label: string, prompt: string) =>
-      sheet.action(icon, label, () => {
-        const input = this.homeMode ? this.homeInput : this.input;
-        if (input.disabled || (!this.homeMode && this.conversation?.archive)) {
-          new Notice("请先打开可编辑的聊天");
-          return;
-        }
-        this.today?.close(false);
-        input.value = prompt + input.value;
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      });
-    draft("file-pen-line", "写笔记", "帮我写一篇笔记，主题是：");
-    draft("file-text", "写文档", "帮我制作一份 Word 文档，内容是：");
-    draft("table", "做表格", "帮我制作一份 Excel 表格，内容是：");
-    draft("presentation", "做演示文稿", "帮我制作一份 PPT，主题是：");
-    if (!this.homeMode && this.conversation?.id && this.plugin.client.description?.artifactWorkspace)
-      sheet.action("files", "查看聊天产物", () => {
-        this.today?.close(false);
-        this.openArtifacts();
-      });
-    sheet.open();
   }
 
   private setScreen(home: boolean) {
     this.slashMenu?.close();
     this.homeSlash?.close();
     if(home)for(const view of this.delegationViews.values())view.closeDetail(true);
+    this.connections?.close(false);
     this.homeMode = home;
     if (!home) {
       this.contactFeedback?.reset();
@@ -2199,6 +2182,7 @@ export class MobileChatView extends ItemView {
       this.closeSettings();
       return;
     }
+    if (this.connectionsOpen) { this.connections?.close(); return; }
     if (this.today?.navigateBack()) return;
     const menu = document.querySelector<HTMLElement>(".menu");
     if (menu) {
