@@ -61,9 +61,6 @@ body.is-mobile.pi-phone-active .pi-phone-view {
 body.is-mobile.pi-phone-active .modal-container {
   touch-action: pan-y pinch-zoom;
 }
-body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock) {
-  padding-bottom: 10px;
-}
 .workspace-leaf-content[data-type="pi-agent-mobile-chat"] > .view-header { display: none; }
 .pi-phone-view,
 .pi-phone-sheet-container,
@@ -85,7 +82,6 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   --pi-user-bubble: #111111;
   --pi-user-ink: #ffffff;
   --pi-pill: #ffffff;
-  --pi-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.045);
   --pi-ok: #176941;
   --pi-ok-bg: #e6f5ec;
   --pi-running: #6d3ce3;
@@ -110,7 +106,6 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   --pi-user-bubble: #ececec;
   --pi-user-ink: #141414;
   --pi-pill: #1e1e21;
-  --pi-pill-shadow: 0 2px 12px rgba(0, 0, 0, 0.34);
   --pi-ok: #58c88f;
   --pi-ok-bg: rgba(47, 158, 104, 0.18);
   --pi-running: #b193fa;
@@ -132,6 +127,25 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   container-type: inline-size;
+  --pi-nav-height: 62px;
+  --pi-nav-gap: max(10px, var(--pi-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  --pi-nav-space: calc(var(--pi-nav-height) + var(--pi-nav-gap));
+  --pi-float-shadow: 0 3px 14px rgb(0 0 0 / 9%), 0 1px 3px rgb(0 0 0 / 4%);
+  --pi-float-bg: var(--pi-pill);
+  --pi-bottom-fade: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--pi-canvas) 48%, transparent) 40%, color-mix(in srgb, var(--pi-canvas) 82%, transparent));
+}
+.theme-dark .pi-phone-view { --pi-float-shadow: 0 4px 16px rgb(0 0 0 / 36%); }
+/* Only the small control surfaces blur. The full-width gaps pass touches to the list. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, white 80%, transparent)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    .pi-phone-view {
+      --pi-float-bg: color-mix(in srgb, var(--pi-pill) 84%, transparent);
+    }
+    .pi-phone-view :is(.pi-phone-nav, .pi-phone-round, .pi-phone-identity, .pi-chat-composer, .pi-phone-today-header h1, .pi-phone-response-status) {
+      -webkit-backdrop-filter: blur(15px) saturate(135%);
+      backdrop-filter: blur(15px) saturate(135%);
+    }
+  }
 }
 .pi-phone-view [hidden] { display: none !important; }
 :is(.pi-phone-view, .pi-phone-modal) :is(.pi-avatar-art, .pi-avatar-art img) {
@@ -154,6 +168,18 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   background: transparent;
   pointer-events: none;
 }
+/* Fade the scrolling surface into the system status area without a toolbar edge. */
+.pi-phone-view :is(.pi-phone-header, .pi-phone-today-header, .pi-phone-settings-header)::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--pi-safe-top, 0px)) 0 -8px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--pi-canvas) max(0px, calc(var(--pi-safe-top, 0px) - 16px)),
+    color-mix(in srgb, var(--pi-canvas) 86%, transparent) var(--pi-safe-top, 0px),
+    color-mix(in srgb, var(--pi-canvas) 54%, transparent) calc(var(--pi-safe-top, 0px) + 36px),
+    transparent);
+}
 .pi-phone-header > :last-child { grid-column: 3; }
 .pi-phone-header > button { pointer-events: auto; }
 .pi-phone-view button.pi-phone-round,
@@ -167,9 +193,9 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   min-width: 0;
   border: 1px solid var(--pi-line);
   border-radius: 999px;
-  background: var(--pi-pill);
+  background: var(--pi-float-bg);
   color: var(--pi-ink);
-  box-shadow: var(--pi-pill-shadow);
+  box-shadow: var(--pi-float-shadow);
   transition: transform 110ms ease-out, background 120ms ease-out;
 }
 .pi-phone-view button.pi-phone-round { width: 44px; padding: 0; }
@@ -285,7 +311,7 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   padding: 0;
 }
 .pi-phone-home-list {
@@ -293,7 +319,14 @@ body.is-mobile.pi-phone-active .pi-phone-view :is(.pi-composer-dock, .pi-phone-h
   min-height: 0;
   overflow: auto;
   padding: var(--pi-phone-top-space, 66px) 22px 20px;
+  scroll-padding-top: var(--pi-phone-top-space, 66px);
   overscroll-behavior-y: contain;
+}
+/* The search field and connection warning already occupy the area above their lists. */
+.pi-phone-connection[hidden] ~ .pi-phone-home .pi-phone-home-search[hidden] + .pi-phone-home-list:not(:has(> .pi-phone-welcome)),
+.pi-phone-connection[hidden] ~ .pi-phone-messages {
+  margin-top: calc(-1 * var(--pi-safe-top, 0px));
+  --pi-phone-top-space: calc(66px + var(--pi-safe-top, 0px));
 }
 .pi-phone-home-list[data-contact-short] {
   touch-action: pinch-zoom;
@@ -393,8 +426,7 @@ button.pi-today-item + button.pi-today-item {
   align-items: flex-end;
   gap: 10px;
   flex: 0 0 auto;
-  padding: 10px 24px max(22px, env(safe-area-inset-bottom));
-  background: var(--pi-canvas);
+  padding: 10px 24px;
 }
 .pi-phone-view button.pi-phone-return {
   width: 48px;
@@ -416,6 +448,7 @@ button.pi-today-item + button.pi-today-item {
 }
 .pi-phone-home:has(.pi-phone-home-search:not([hidden])) .pi-phone-home-list {
   padding-top: 10px;
+  scroll-padding-top: 10px;
 }
 .pi-phone-favorites {
   display: flex;
@@ -883,8 +916,30 @@ button.pi-today-item + button.pi-today-item {
   z-index: 3;
   flex: 0 0 auto;
   width: 100%;
-  padding: 10px 16px max(22px, env(safe-area-inset-bottom));
-  background: var(--pi-canvas);
+  padding: 10px 16px;
+}
+/* Extend the scroll surfaces behind the single-line dock and nav. Extra composer
+   lines, attachments and confirmation cards keep their natural flex height. */
+.pi-phone-view .pi-phone-home-list:not(:has(> .pi-phone-welcome)) { --pi-dock-base: 68px; }
+.pi-phone-view .pi-phone-messages { --pi-dock-base: 74px; }
+.pi-phone-view :is(.pi-phone-home-list:not(:has(> .pi-phone-welcome)), .pi-phone-messages) {
+  --pi-overlap: calc(var(--pi-dock-base) + var(--pi-nav-space));
+  margin-bottom: calc(-1 * var(--pi-overlap));
+  padding-bottom: calc(var(--pi-overlap) + 10px);
+  scroll-padding-bottom: calc(var(--pi-overlap) + 10px);
+}
+.pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock) {
+  pointer-events: none;
+  background: transparent;
+}
+.pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock) > * { pointer-events: auto; }
+.pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -12px 0 calc(-1 * var(--pi-nav-space));
+  pointer-events: none;
+  background: var(--pi-bottom-fade);
 }
 .pi-phone-view .pi-chat-composer {
   position: relative;
@@ -894,8 +949,8 @@ button.pi-today-item + button.pi-today-item {
   padding: 4px 5px 4px 16px;
   border: 1px solid var(--pi-line);
   border-radius: 26px;
-  background: var(--pi-surface);
-  box-shadow: var(--pi-pill-shadow);
+  background: var(--pi-float-bg);
+  box-shadow: var(--pi-float-shadow);
 }
 .pi-phone-view .pi-composer-dock .pi-chat-composer { padding-left: 5px; }
 .pi-phone-view .pi-chat-composer:focus-within {
@@ -1594,8 +1649,17 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline {
   align-items: center;
   gap: 10px;
   min-height: 38px;
-  padding: 4px 22px 2px;
-  color: var(--text-muted);
+  position: relative;
+  align-self: flex-start;
+  max-width: calc(100% - 36px);
+  margin-inline: 18px;
+  padding: 4px 14px 4px 6px;
+  background: var(--pi-float-bg);
+  box-shadow: var(--pi-float-shadow);
+  border: 1px solid var(--pi-line);
+  border-radius: 999px;
+  z-index: 2;
+  color: var(--pi-secondary);
   font-size: 14px;
   font-weight: 600;
 }
@@ -1663,6 +1727,9 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 .pi-phone-sheet-container {
   align-items: flex-end;
 }
+.pi-phone-sheet-container:not(.pi-phone-artifact-container) {
+  padding: 0 max(12px, env(safe-area-inset-right)) max(12px, var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
 .pi-phone-sheet-container .modal-bg { opacity: 0.28 !important; }
 .theme-dark .pi-phone-sheet-container .modal-bg { opacity: 0.56 !important; }
 .pi-phone-sheet-container .pi-phone-modal {
@@ -1674,7 +1741,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   margin: 0 auto;
   padding: 18px 0 0;
   border: 0;
-  border-radius: 24px 24px 0 0;
+  border-radius: 26px;
   background: var(--pi-canvas);
   color: var(--pi-ink);
   box-shadow: 0 -10px 40px rgb(0 0 0 / 15%);
@@ -1720,7 +1787,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 .pi-phone-sheet-container .modal-content {
   min-height: 0;
   margin: 0;
-  padding: 14px 18px max(28px, var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  padding: 10px 16px 16px;
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -1762,9 +1829,18 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   background: var(--pi-canvas);
   overflow: auto;
   overscroll-behavior: contain;
+  scroll-padding-top: 60px;
 }
 .pi-phone-view.is-settings > :not(.pi-phone-settings-screen) { visibility: hidden; }
-.pi-phone-settings-header { flex: none; padding: 6px 16px; }
+.pi-phone-settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  padding: 6px 16px;
+  pointer-events: none;
+}
+.pi-phone-settings-header button { pointer-events: auto; }
 .pi-phone-settings-screen > .pi-phone-settings {
   width: 100%;
   margin-inline: auto;
@@ -1820,11 +1896,6 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   .pi-phone-sheet-container .pi-phone-modal { animation: none; }
   .pi-phone-view :is(button.pi-phone-round, button.pi-phone-identity, button.pi-phone-favorite) { transition: none; }
 }
-/* Floating navigation shares the composer column and reserves the home indicator once. */
-.pi-phone-view {
-  --pi-nav-height: 62px;
-  --pi-nav-gap: max(10px, var(--pi-safe-bottom, env(safe-area-inset-bottom, 0px)));
-}
 .pi-phone-nav {
   order: 10;
   flex: none;
@@ -1840,8 +1911,8 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   padding: 4px;
   border: 1px solid var(--pi-line);
   border-radius: 999px;
-  background: var(--pi-canvas);
-  box-shadow: 0 3px 14px #0000000d, inset 0 1px 2px #ffffff26;
+  background: var(--pi-float-bg);
+  box-shadow: var(--pi-float-shadow), inset 0 1px 2px #ffffff26;
 }
 .pi-phone-view .pi-phone-nav button {
   position: relative;
@@ -1915,6 +1986,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 @media (prefers-reduced-motion: reduce) {
   .pi-phone-view .pi-phone-nav button { transition: none; }
 }
+.pi-phone-view:not(.is-today-open):has(textarea:focus) { --pi-nav-space: 0px; }
 .pi-phone-view:not(.is-today-open):has(textarea:focus) .pi-phone-nav { display: none; }
 .pi-phone-today-icon,
 .pi-phone-today-check { display: grid; flex: none; color: var(--pi-secondary); }
@@ -1923,7 +1995,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 .pi-phone-view .pi-phone-today-screen .pi-today-item:active { background: var(--pi-hover); }
 .pi-phone-today-screen {
   position: absolute;
-  inset: var(--pi-safe-top, 0px) var(--pi-safe-right, 0px) 0 var(--pi-safe-left, 0px);
+  inset: 0 var(--pi-safe-right, 0px) 0 var(--pi-safe-left, 0px);
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -1942,7 +2014,19 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   --pi-today-task-line: #ffd47940;
 }
 .pi-phone-view.is-today-open > :not(.pi-phone-today-screen, .pi-phone-nav) { visibility: hidden; }
+.pi-phone-today-screen::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(var(--pi-nav-space) + 16px);
+  pointer-events: none;
+  background: var(--pi-bottom-fade);
+}
 .pi-phone-today-header {
+  position: absolute;
+  inset: var(--pi-safe-top, 0px) 0 auto;
+  z-index: 1;
+  pointer-events: none;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) 44px;
   align-items: center;
@@ -1952,11 +2036,23 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   padding: 0 16px;
   flex: none;
 }
+.pi-phone-today-header button { pointer-events: auto; }
 .pi-phone-today-header h1 {
+  pointer-events: auto;
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 22px;
+  border: 1px solid var(--pi-line);
+  border-radius: 999px;
+  background: var(--pi-float-bg);
+  box-shadow: var(--pi-float-shadow);
   margin: 0;
   color: var(--pi-ink);
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 600;
   letter-spacing: 1px;
   text-align: center;
 }
@@ -1965,9 +2061,8 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  margin-bottom: calc(var(--pi-nav-height) + var(--pi-nav-gap) + 8px);
-  padding: 6px 12px 16px;
-  scroll-padding-block: 8px 16px;
+  padding: calc(70px + var(--pi-safe-top, 0px)) 12px calc(var(--pi-nav-space) + 18px);
+  scroll-padding-block: calc(68px + var(--pi-safe-top, 0px)) calc(var(--pi-nav-space) + 12px);
 }
 .pi-phone-today-group + .pi-phone-today-group { margin-block-start: 22px; }
 .pi-phone-today-group h2 {
