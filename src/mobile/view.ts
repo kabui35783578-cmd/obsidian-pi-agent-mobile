@@ -13,7 +13,7 @@ import {
   type WorkspaceLeaf,
 } from "obsidian";
 import type MobilePlugin from "./main.ts";
-import { PairPhoneModal, renderPhoneSettings } from "./main.ts";
+import { renderPhoneSettings } from "./main.ts";
 import { PhoneArtifactView, phoneArtifactCard, updatePhoneArtifactCard } from "./phone-artifact.ts";
 import { ARTIFACT_KIND_META } from "../shared/artifacts.ts";
 import type { MobileArtifactActivity } from "../shared/mobile-artifacts.ts";
@@ -310,7 +310,7 @@ export class MobileChatView extends ItemView {
     }));
     this.timeline = el.createDiv({
       cls: "pi-chat-messages pi-phone-messages",
-      attr: { "aria-label": "电脑助手聊天" },
+      attr: { "aria-label": "助手聊天" },
     });
     this.timeline.addEventListener(
       "click",
@@ -353,6 +353,7 @@ export class MobileChatView extends ItemView {
     this.homeFileInput.hidden = true;
     const attachment = line.createDiv({ cls: "pi-phone-add-file" });
     setIcon(attachment.createSpan({ attr: { "aria-hidden": "true" } }), "plus");
+    if (this.plugin.target === "cloud") attachment.style.display = "none";
     const picker = this.createAttachmentInput(attachment);
     // WebKit can anchor its native menu to this rendered input. Preserve the
     // editor's focus on press and let the input's normal click open the picker.
@@ -365,7 +366,7 @@ export class MobileChatView extends ItemView {
     this.input = line.createEl("textarea", {
       attr: {
         rows: "1",
-        placeholder: "发消息给电脑助手…",
+        placeholder: "发消息给助手…",
         "aria-label": "聊天消息",
       },
     });
@@ -455,12 +456,12 @@ export class MobileChatView extends ItemView {
     welcome.createEl("h2", { text: "你的助手，随时聊" });
     welcome.createEl("p", {
       cls: "pi-muted",
-      text: "连接电脑后，即可在手机上与你的知识库助手对话、跟进任务与阅读笔记。",
+      text: "连接电脑或云端，在手机上和助手聊天。",
     });
     const actions = welcome.createDiv({ cls: "pi-phone-welcome-actions" });
     actions
-      .createEl("button", { text: "连接我的电脑", cls: "mod-cta" })
-      .addEventListener("click", () => new PairPhoneModal(this.plugin).open());
+      .createEl("button", { text: "连接电脑或云端", cls: "mod-cta" })
+      .addEventListener("click", () => this.openSettings());
     if (!this.plugin.client.credential) {
       actions.createEl("button", { text: "返回 Obsidian" })
         .addEventListener("click", () => void this.plugin.leaveChat());
@@ -497,7 +498,7 @@ export class MobileChatView extends ItemView {
       const account = iconButton(
         this.header,
         "user-round",
-        "设置与电脑连接",
+        "设置与连接",
         () => this.homeMenu(),
         "pi-phone-round pi-phone-account pi-phone-host",
       );
@@ -533,7 +534,7 @@ export class MobileChatView extends ItemView {
     iconButton(
       this.header,
       "monitor",
-      "电脑连接与状态",
+      "连接与状态",
       () => this.connectionInfo(),
       "pi-phone-round pi-phone-host",
     );
@@ -575,7 +576,8 @@ export class MobileChatView extends ItemView {
       setIcon(this.sendButton, showStop ? "square" : "arrow-up");
       this.previousRunning = showStop;
     }
-    const label = showStop ? "停止电脑任务" : guiding ? "补充到当前任务" : "发送给电脑";
+    const target = this.plugin?.target === "cloud" ? "云端" : "电脑";
+    const label = showStop ? "停止" + target + "任务" : guiding ? "补充到当前任务" : "发送给" + target;
     if (this.sendButton.getAttribute("aria-label") !== label) this.sendButton.setAttribute("aria-label", label);
     const disabled =
       !client.connected ||
@@ -591,7 +593,7 @@ export class MobileChatView extends ItemView {
     if (!this.statusEl) return;
     const client = this.plugin.client;
     const offline = !client.connected && Boolean(client.credential);
-    const title = offline ? "电脑连接已断开" : "操作未完成";
+    const title = offline ? "连接已断开" : "操作未完成";
     if (this.statusTitle.textContent !== title) this.statusTitle.setText(title);
     const status = this.error || client.status;
     if (this.statusText.textContent !== status) this.statusText.setText(status);
@@ -621,7 +623,7 @@ export class MobileChatView extends ItemView {
       const agent = this.composerAgent();
       const homePlaceholder = agent
         ? "问问" + agent.name + "…"
-        : client.isConnecting ? "问问助手…" : "连接电脑后即可发送";
+        : client.isConnecting ? "问问助手…" : "连接后即可发送";
       if (this.homeInput.placeholder !== homePlaceholder)
         this.homeInput.placeholder = homePlaceholder;
       this.homeInput.disabled = this.submittingFromHome;
@@ -717,7 +719,7 @@ export class MobileChatView extends ItemView {
   }
   private async selectAgent(agent: AgentRecord, fresh = false) {
     if (!this.plugin.client.connected || !this.plugin.client.description) {
-      new Notice(this.plugin.client.isConnecting ? "正在连接电脑…" : "电脑尚未连接，请重试");
+      new Notice(this.plugin.client.isConnecting ? "正在连接…" : "尚未连接，请重试");
       return;
     }
     this.saveDraft();
@@ -734,7 +736,7 @@ export class MobileChatView extends ItemView {
     this.app.saveLocalStorage(this.plugin.localKey("selected-agent"), agent.id);
     this.setScreen(false);
     this.resizeInput();
-    this.timeline.setText("正在读取电脑上的对话…");
+    this.timeline.setText("正在读取对话…");
     try {
       if (fresh) {
         await this.newConversation();
@@ -1843,6 +1845,10 @@ export class MobileChatView extends ItemView {
   private async runSlash(text: string) {
     const command = parseSlash(text);
     if (!command || command.name.startsWith("skill:")) return false;
+    if (this.plugin.target === "cloud" && command.name !== "stop" && command.name !== "new") {
+      new Notice("云端请直接用文字告诉总管你的需求");
+      return true;
+    }
     if ((this.commandPending && command.name !== "stop") || !this.slashMenu)
       return true;
     if (this.outbox()) {
@@ -2084,7 +2090,7 @@ export class MobileChatView extends ItemView {
       } else {
         this.accepted(operation);
         this.error =
-          "电脑已接收 · " +
+          "已接收 · " +
           (state.status === "completed" ? "任务完成" : "正在处理");
       }
       await this.refreshConversation();
@@ -2122,7 +2128,7 @@ export class MobileChatView extends ItemView {
     };
     const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => { this.connections?.close(false); this.today?.close(false); });
     chat.setAttribute("aria-current", "page");
-    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => { this.connections?.close(false); this.today?.open(); });
+    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => { if (this.plugin.target === "cloud") { new Notice("云端任务请在聊天里询问总管"); return; } this.connections?.close(false); this.today?.open(); });
     const make = tab("Make", "M9 7V4q0-2 2-2l9 1q2 .2 1.8 2.2l-1.2 10q-.2 2-2.2 1.8l-4-.5M4 7.5l7-.7q2-.2 2.2 1.8l1 10q.2 2-1.8 2.2l-7 .7q-2 .2-2.2-1.8l-1-10Q2 7.7 4 7.5Z", () => {
       if (this.connectionsOpen) return;
       this.today?.close(false);
@@ -2585,21 +2591,21 @@ export class MobileChatView extends ItemView {
   private chatMenu() {
     const sheet = new PhoneSheet(this.app, this.agent?.name ?? "聊天操作");
     sheet.action("square-pen", "新聊天", () => void this.newConversation());
-    sheet.action("history", "聊天历史与归档", () => this.history());
+    sheet.action("history", this.plugin.target === "cloud" ? "聊天历史" : "聊天历史与归档", () => this.history());
     if (this.conversation?.id && this.plugin.client.description?.artifactWorkspace)
       sheet.action("files", "聊天产物", () => this.openArtifacts());
     sheet.action("contact-round", "助手资料", () => this.profile());
-    sheet.action("settings", "设置与电脑连接", () => this.openSettings());
+    sheet.action("settings", "设置与连接", () => this.openSettings());
     sheet.open();
   }
   private homeMenu() {
     const sheet = new PhoneSheet(this.app, "Obot");
-    sheet.action("settings", "设置与电脑连接", () => this.openSettings());
+    sheet.action("settings", "设置与连接", () => this.openSettings());
     sheet.action("search", "搜索助手或聊天", () => {
       this.homeSearch.parentElement!.hidden = false;
       this.homeSearch.focus();
     });
-    sheet.action("paperclip", "添加本地文件", () => this.homeFileInput.click());
+    if (this.plugin.target !== "cloud") sheet.action("paperclip", "添加本地文件", () => this.homeFileInput.click());
     sheet.open();
   }
   private openSettings() {
@@ -2641,7 +2647,7 @@ export class MobileChatView extends ItemView {
     this.settingsTrigger = undefined;
   }
   private connectionInfo() {
-    const modal = new PhoneSheet(this.app, "我的电脑");
+    const modal = new PhoneSheet(this.app, this.plugin.target === "cloud" ? "云端" : "我的电脑");
     modal.contentEl.createEl("p", {
       text: this.plugin.client.description?.vaultName ?? "尚未连接",
     });
@@ -2651,7 +2657,7 @@ export class MobileChatView extends ItemView {
     });
     modal.contentEl.createEl("p", {
       cls: "pi-muted",
-      text: "任务在电脑执行。电脑上的 Obsidian 需要保持打开。",
+      text: this.plugin.target === "cloud" ? "云端独立运行，支持文字聊天。" : "任务在电脑执行。电脑上的 Obsidian 需要保持打开。",
     });
     const button = modal.contentEl.createEl("button", { text: "连接设置" });
     button.addEventListener("click", () => {
@@ -2662,7 +2668,7 @@ export class MobileChatView extends ItemView {
   }
   private startChat() {
     if (!this.plugin.client.description) {
-      new Notice(this.plugin.client.isConnecting ? "正在连接电脑…" : "电脑尚未连接，请重试");
+      new Notice(this.plugin.client.isConnecting ? "正在连接…" : "尚未连接，请重试");
       return;
     }
     const modal = new PhoneSheet(this.app, "开始新聊天");
@@ -2870,11 +2876,12 @@ class PhoneHistory extends PhoneSheet {
     const el = this.contentEl;
     el.empty();
     el.addClass("pi-history-modal");
+    const cloud = this.view.plugin.target === "cloud";
     const primaryFolder = agentFolders(this.agent)[0];
     el.createEl("p", {
       cls: "pi-muted",
       text:
-        "归档为 Markdown，保存在电脑「" +
+        cloud ? "云端聊天记录" : "归档为 Markdown，保存在电脑「" +
         (primaryFolder ? primaryFolder + "/" : "") +
         "聊天归档」。",
     });
@@ -2926,6 +2933,7 @@ class PhoneHistory extends PhoneSheet {
           this.close();
           void this.view.openConversation(item.id);
         });
+        if (cloud) continue;
         const archive = row.createEl("button", {
           cls: "pi-history-archive",
           text: item.archive ? "阅读笔记" : "归档",

@@ -18,7 +18,7 @@ export class MobileClient {
   credential?: RemoteCredential;
   description: any;
   connected = false;
-  status = "尚未连接电脑";
+  status = "尚未连接服务端";
   private listeners = new Set<(event: any) => void>();
   private generation = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -81,7 +81,7 @@ export class MobileClient {
           () => {
             eventSession?.close();
             if (this.eventSession === eventSession) this.eventSession = undefined;
-            reject(Error("电脑连接超时，请检查同一网络、VPN 和防火墙"));
+            reject(Error("服务端连接超时，请检查网络和服务状态"));
           },
           30_000,
         );
@@ -92,13 +92,13 @@ export class MobileClient {
       response.requestId !== header.requestId ||
       response.kind !== header.kind
     )
-      throw Error("电脑响应与请求不匹配，连接已拒绝");
+      throw Error("服务端响应与请求不匹配，连接已拒绝");
     const body = await unseal<{ ok: boolean; result?: any; error?: string }>(
       secret,
       response,
       "response",
     );
-    if (!body.ok) throw Error(body.error || "电脑操作未完成");
+    if (!body.ok) throw Error(body.error || "服务端操作未完成");
     return body.result;
   }
   async pair(
@@ -117,7 +117,7 @@ export class MobileClient {
       { clientId: remoteId(), secret, name },
       code.relay,
     );
-    if (result.hostId !== code.hostId) throw Error("配对电脑身份不匹配");
+    if (result.hostId !== code.hostId) throw Error("配对服务端身份不匹配");
     return {
       endpoint,
       deviceId: result.deviceId,
@@ -136,11 +136,11 @@ export class MobileClient {
     this.credential = credential;
     this.relayMode = undefined;
     this.connected = false;
-    this.status = "正在连接电脑…";
+    this.status = "正在连接服务端…";
     this.emit({ type: "connection" });
     const checkCurrent = () => {
       if (generation !== this.generation || credential !== this.credential)
-        throw Error("电脑连接已切换");
+        throw Error("服务端连接已切换");
     };
     try {
       let description;
@@ -158,7 +158,7 @@ export class MobileClient {
       } else description = await this.callLegacy(credential, "host.describe", {});
       checkCurrent();
       if (description.hostId !== credential.hostId)
-        throw Error("电脑身份已变化，请重新配对");
+        throw Error("服务端身份已变化，请重新配对");
       this.relayMode = this.mux ? "mux" : "legacy";
       this.description = description;
       this.connected = true;
@@ -183,9 +183,9 @@ export class MobileClient {
   }
   async call<T = any>(method: string, params: any = {}): Promise<T> {
     const credential = this.credential;
-    if (!credential) throw Error("请先与电脑配对");
+    if (!credential) throw Error("请先与服务端配对");
     if (credential.relay && this.relayMode === "mux") {
-      if (!this.mux) throw Error("电脑连接已暂停");
+      if (!this.mux) throw Error("服务端连接已暂停");
       return this.mux.call<T>(method, params);
     }
     return this.callLegacy(credential, method, params);

@@ -4,6 +4,50 @@ import * as fs from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { webcrypto } from "node:crypto";
 const bundle = await fs.readFile("main.js", "utf8");
+test("legacy desktop pairing survives cloud switching, failure, restart and removal", async () => {
+  const module = { exports: {} };
+  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  runInNewContext(bundle, {
+    module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder,
+    atob, btoa, URL, require() { return api; },
+  });
+  const credential = () => ({ hostId:webcrypto.randomUUID(), deviceId:webcrypto.randomUUID(),
+    endpoint:"https://example.org", secret:Buffer.alloc(32,42).toString("base64url") });
+  const desktop = credential(), cloud = credential();
+  const values = new Map([["pi-agent-mobile-connection",JSON.stringify(desktop)]]);
+  let fail = false;
+  const create = async () => {
+    const p = new module.exports.default();
+    p.app = {secretStorage:{getSecret:k=>values.get(k),setSecret:(k,v)=>values.set(k,v)},
+      workspace:{ getLeavesOfType:()=>[] }, saveLocalStorage(){}};
+    p.reminders = {disconnect(){}};
+    p.openChat = async () => {};
+    p.client.connect = async c => {
+      p.client.credential = c;
+      if (fail && c.hostId === cloud.hostId) throw Error("offline");
+      return p.client.description = {cloud:c.hostId === cloud.hostId};
+    };
+    await p.restore();
+    return p;
+  };
+  let p = await create();
+  assert.equal(p.target,"desktop");
+  await p.changeTarget(async()=>cloud);
+  p = await create();
+  assert.equal(p.target,"cloud");
+  await p.selectTarget("desktop");
+  assert.equal(p.client.credential.deviceId,desktop.deviceId);
+  fail = true;
+  await assert.rejects(p.selectTarget("cloud"),/offline/);
+  assert.equal(p.client.credential.deviceId,desktop.deviceId);
+  fail = false;
+  await p.selectTarget("cloud");
+  assert.equal(p.client.credential.deviceId,cloud.deviceId);
+  p.forget();
+  assert.equal(p.client.credential,undefined);
+  await p.selectTarget("desktop");
+  assert.equal(p.client.credential.deviceId,desktop.deviceId);
+});
 test("BRAT three-file entry loads with only the Obsidian API", () => {
   const module = { exports: {} };
   const calls = [];

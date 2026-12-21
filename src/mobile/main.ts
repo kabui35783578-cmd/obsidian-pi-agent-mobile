@@ -16,14 +16,11 @@ import { MobileChatView, MOBILE_VIEW } from "./view.ts";
 import { installSwipeNavigation } from "./swipe-navigation.ts";
 import {
   decodePairCode,
-  from64,
-  remoteEndpoint,
-  validateRelay,
   type RemoteCredential,
 } from "../shared/mobile-wire.ts";
 import { readContacts, saveContacts } from "./contact-cache.ts";
 
-const SECRET_KEY = "pi-agent-mobile-connection";
+import {readPairing, savePairing, removePairing, type Target} from "./pairings.ts";
 const AUTO_OPEN_KEY = "pi-agent-mobile-auto-open";
 export default class MobilePlugin extends Plugin {
   client = new MobileClient(async (url, envelope) => {
@@ -37,8 +34,8 @@ export default class MobilePlugin extends Plugin {
     if (response.status !== 200)
       throw Error(
         response.status === 401
-          ? "设备未授权或已撤销，请在电脑重新配对"
-          : "电脑连接失败（HTTP " + response.status + "）",
+          ? "设备未授权或已撤销，请重新配对"
+          : "连接失败（HTTP " + response.status + "）",
       );
     return response.json;
   });
@@ -91,17 +88,17 @@ export default class MobilePlugin extends Plugin {
     ));
     this.addRibbonIcon(
       "messages-square",
-      "Obot · 电脑助手",
+      "Obot · 助手",
       () => void this.openChat(),
     );
     this.addCommand({
       id: "open-mobile-chat",
-      name: "打开电脑助手",
+      name: "打开助手",
       callback: () => void this.openChat(),
     });
     this.addCommand({
       id: "pair-mobile",
-      name: "与电脑配对",
+      name: "与电脑或云端配对",
       callback: () => new PairPhoneModal(this).open(),
     });
     this.addSettingTab(new PhoneSettings(this.app, this));
@@ -159,17 +156,8 @@ export default class MobilePlugin extends Plugin {
     });
   }
   private async restore() {
-    const raw = this.app.secretStorage?.getSecret(SECRET_KEY);
-    if (raw) {
-      const value = JSON.parse(raw) as RemoteCredential;
-      value.endpoint = remoteEndpoint(value.endpoint);
-      validateRelay(value.relay, value.endpoint);
-      if (
-        from64(value.secret).length !== 32 ||
-        !/^[a-f0-9-]{36}$/.test(value.deviceId) ||
-        !/^[a-f0-9-]{36}$/.test(value.hostId)
-      )
-        throw Error("手机连接资料损坏，请重新配对");
+    const value = this.app.secretStorage && readPairing(this.app.secretStorage);
+    if (value) {
       this.client.credential = value;
       try {
         await this.client.connect(value);
@@ -189,20 +177,59 @@ export default class MobilePlugin extends Plugin {
     // Validate before making any network request. A successful pairing never
     // writes the device key to synced plugin data.json.
     decodePairCode(code);
-    const credential = await this.client.pair(code, name);
-    this.app.secretStorage.setSecret(SECRET_KEY, JSON.stringify(credential));
-    this.reminders.disconnect();
-    saveContacts(this.app, this.client.credential);
-    for (const leaf of this.app.workspace.getLeavesOfType(MOBILE_VIEW))
-      leaf.detach();
-    await this.client.connect(credential);
-    await this.openChat();
+    await this.changeTarget(() => this.client.pair(code, name));
+  }
+  private switching = false;
+  get target(): Target {
+    return (this.client.description?.cloud ?? ((this.client.credential as {target?:Target})?.target === "cloud"))
+      ? "cloud" : "desktop";
+  }
+  async selectTarget(target:Target) {
+    if (this.client.credential && this.target === target) return;
+    const credential = readPairing(this.app.secretStorage, target);
+    if (!credential) {
+      new PairPhoneModal(this).open();
+      return;
+    }
+    await this.changeTarget(async () => credential, target);
+  }
+  private async changeTarget(get:()=>Promise<RemoteCredential>, expected?:Target) {
+    if (this.switching) throw Error("连接切换中，请稍候");
+    this.switching = true;
+    const previous = this.client.credential;
+    const storage = this.app.secretStorage;
+    try {
+      if (previous) savePairing(storage, previous, this.target, false);
+      const credential = await get();
+      if (previous !== this.client.credential) throw Error("连接已变化");
+      this.reminders.disconnect();
+      if (previous && this.client.description?.agents)
+        saveContacts(this.app, previous, this.client.description.agents);
+      for (const leaf of this.app.workspace.getLeavesOfType(MOBILE_VIEW)) leaf.detach();
+      try {
+        const info = await this.client.connect(credential);
+        const target = info.cloud === true ? "cloud" : "desktop";
+        if (expected && expected !== target) throw Error("连接类型已变化，请重新配对");
+        savePairing(storage, credential, target);
+      } catch (error) {
+        this.client.pause();
+        this.client.credential = previous;
+        this.client.description = undefined;
+        this.client.connected = false;
+        if (previous) {
+          void this.client.connect(previous).catch(() => {});
+          await this.openChat();
+        }
+        throw error;
+      }
+      await this.openChat();
+    } finally { this.switching = false; }
   }
   async refreshDescription() {
     const credential = this.client.credential;
     const description = await this.client.call("host.describe");
     if (credential !== this.client.credential || description.hostId !== credential?.hostId)
-      throw Error("电脑身份已变化，请重新配对");
+      throw Error("服务身份已变化，请重新配对");
     this.client.description = description;
     for (const leaf of this.app.workspace.getLeavesOfType(MOBILE_VIEW)) {
       if (leaf.view instanceof MobileChatView) leaf.view.refreshAvatars();
@@ -210,13 +237,14 @@ export default class MobilePlugin extends Plugin {
     return description;
   }
   forget() {
+    if (this.switching) return;
     this.reminders.disconnect();
     saveContacts(this.app, this.client.credential);
     this.client.close();
-    this.app.secretStorage.setSecret(SECRET_KEY, "");
+    removePairing(this.app.secretStorage, this.target);
     this.client.credential = undefined;
     this.client.description = undefined;
-    this.client.status = "尚未连接电脑";
+    this.client.status = "尚未连接";
     // close clears view subscriptions; reopen views to subscribe again.
     for (const leaf of this.app.workspace.getLeavesOfType(MOBILE_VIEW))
       leaf.detach();
@@ -253,11 +281,11 @@ export class PairPhoneModal extends PhoneSheet {
     private plugin: MobilePlugin,
     private initial = "",
   ) {
-    super(plugin.app, "连接我的电脑");
+    super(plugin.app, "连接电脑或云端");
   }
   onOpen() {
     this.contentEl.createEl("p", {
-      text: "在电脑 Obot 设置中打开「连接 → 手机连接」，生成远程配对码，再粘贴到下方。远程配对支持手机流量，电脑需要保持运行。",
+      text: "连接云端时，在电脑 Obot 命令面板运行「手机配对云端」。连接电脑时，在设置的「连接 → 手机连接」生成配对码。扫码或将配对码粘贴到下方。",
     });
     let code = this.initial,
       name = "我的手机";
@@ -281,7 +309,7 @@ export class PairPhoneModal extends PhoneSheet {
     this.contentEl.appendChild(advanced);
     this.contentEl.createEl("p", {
       cls: "pi-muted",
-      text: "只连接自己的电脑。配对后，手机可让助手按电脑上的现有权限处理文件、执行任务。",
+      text: "仅配对自己信任的服务。同类连接会被新配对替换，另一类连接保留。",
     });
     const status = this.contentEl.createDiv({
       attr: { role: "status", "aria-live": "polite" },
@@ -292,14 +320,14 @@ export class PairPhoneModal extends PhoneSheet {
         .setCta()
         .onClick(async () => {
           button.setDisabled(true);
-          status.setText("正在与电脑配对…");
+          status.setText("正在配对…");
           try {
             await this.plugin.pair(code, name);
-            new Notice("已连接电脑");
+            new Notice("已连接助手");
             this.close();
           } catch (error) {
             status.setText(
-              String(error) + "。若配对已被电脑接收，请重新生成配对码。",
+              String(error) + "。若配对已被接收，请重新生成配对码。",
             );
           } finally {
             button.setDisabled(false);
@@ -335,26 +363,43 @@ export function renderPhoneSettings(
 ) {
   el.empty();
   el.addClass("pi-settings", "pi-phone-settings");
-  el.createEl("h2", { text: "电脑连接" });
+  el.createEl("h2", { text: "连接助手" });
+  const targets = el.createDiv({ cls: "pi-phone-setting-actions" });
+  const buttons = (["desktop","cloud"] as const).map(target => {
+    const button = targets.createEl("button");
+    button.onclick = async () => {
+      try { await plugin.selectTarget(target); }
+      catch (error) { new Notice(String(error)); }
+      finally { update(); }
+    };
+    return {target, button};
+  });
   const card = el.createDiv({ cls: "pi-phone-computer-card" });
   const head = card.createDiv({ cls: "pi-phone-computer-head" });
   setIcon(head.createSpan({ cls: "pi-phone-computer-icon", attr: { "aria-hidden": "true" } }), "monitor");
   const identity = head.createDiv();
   const title = identity.createEl("h3", {
-    text: plugin.client.credential?.vaultName ?? "连接我的电脑",
+    text: plugin.client.credential?.vaultName ?? "连接电脑或云端",
   });
   const status = identity.createEl("p", {
     cls: "pi-phone-computer-status",
     attr: { role: "status", "aria-live": "polite" },
   });
   const update = () => {
+    for (const {target, button} of buttons) {
+      const active = Boolean(plugin.client.credential) && plugin.target === target;
+      button.setText((target === "cloud" ? "云端" : "电脑") + (active ? " · 当前" : ""));
+      button.toggleClass("mod-cta", active);
+      button.setAttribute("aria-pressed", String(active));
+      button.disabled = active;
+    }
     if (status.textContent !== plugin.client.status) status.setText(plugin.client.status);
     card.toggleClass("is-connected", plugin.client.connected);
     card.toggleClass("is-offline", Boolean(plugin.client.credential) && !plugin.client.connected);
     remove.disabled = !plugin.client.credential;
-    const address = plugin.client.credential?.endpoint ?? "尚未配对电脑";
+    const address = plugin.client.credential?.endpoint ?? "尚未配对";
     if (endpoint.textContent !== address) endpoint.setText(address);
-    const name = plugin.client.description?.vaultName ?? plugin.client.credential?.vaultName ?? "连接我的电脑";
+    const name = plugin.client.description?.vaultName ?? plugin.client.credential?.vaultName ?? "连接电脑或云端";
     if (title.textContent !== name) title.setText(name);
     const action = plugin.client.connected ? "打开助手" : plugin.client.credential ? "重新连接" : "输入配对码";
     if (connect.textContent !== action) connect.setText(action);
@@ -385,13 +430,13 @@ export function renderPhoneSettings(
   });
   el.createEl("p", {
     cls: "pi-phone-settings-lead",
-    text: "手机聊天，电脑执行。电脑上的 Obsidian 需要保持打开，模型、账号与助手权限在电脑端管理。",
+    text: "电脑连接需要保持 Obsidian 打开。云端可独立文字聊天，支持调用云端已授权的工具。",
   });
   const group = el.createDiv({ cls: "pi-phone-setting-group" });
   const help = group.createEl("details", { cls: "pi-phone-setting-details" });
   help.createEl("summary", { text: "连接不上？" });
   help.createEl("p", {
-    text: "确认电脑未休眠、Obsidian 已打开。远程连接请检查两端网络；局域网连接请确认设备处于同一网络。",
+    text: "云端连接请检查网络与服务状态。电脑连接请确认电脑未休眠、Obsidian 已打开。远程连接请检查两端网络；局域网连接请确认设备处于同一网络。",
   });
   const details = group.createEl("details", { cls: "pi-phone-setting-details" });
   details.createEl("summary", { text: "连接详情与移除" });
@@ -401,9 +446,9 @@ export function renderPhoneSettings(
     .addEventListener("click", () => new PairPhoneModal(plugin).open());
   const remove = detailActions.createEl("button", { text: "移除连接", cls: "mod-warning" });
   remove.addEventListener("click", () => {
-    const modal = new PhoneSheet(plugin.app, "移除电脑连接？");
+    const modal = new PhoneSheet(plugin.app, "移除当前连接？");
     modal.contentEl.createEl("p", {
-      text: "聊天记录仍保留在电脑。下次使用需要重新配对。要撤销设备权限，请在电脑上操作。",
+      text: "只移除当前配对，保留另一份连接和原有聊天。撤销设备权限需在对应服务上操作。",
     });
     modal.action("x", "取消", () => {});
     modal.action("unlink", "移除连接", () => {
@@ -415,7 +460,7 @@ export function renderPhoneSettings(
   const about = group.createEl("details", { cls: "pi-phone-setting-details" });
   about.createEl("summary", { text: "助手与数据说明" });
   about.createEl("p", {
-    text: "模型、账号、助手权限和工具统一在电脑上设置。任务修改和聊天归档保存在电脑库，手机笔记可作为副本附加，不自动双向同步。锁屏后暂停接收，已提交任务继续执行，回到前台后刷新。",
+    text: "模型和权限由当前连接的服务管理。两份连接分别保存，切换不会把草稿转发到另一端。锁屏后暂停接收，已提交任务继续执行，回到前台后刷新。",
   });
   new Setting(about)
     .setName("启动时打开 Obot")
