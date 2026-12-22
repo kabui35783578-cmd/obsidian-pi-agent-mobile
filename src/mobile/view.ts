@@ -25,7 +25,7 @@ import {
 } from "../plugin/ui-elements.ts";
 import { PhoneAvatars } from "./avatar-sync.ts";
 import { remoteId } from "../shared/mobile-wire.ts";
-import { latestByAgent, toolSteps } from "../shared/conversation-ui.ts";
+import { latestByAgent, recentCloudChats, toolSteps } from "../shared/conversation-ui.ts";
 import { MarkdownCache } from "../plugin/markdown-cache.ts";
 import { StreamingMarkdownRenderer } from "../plugin/chat/stream-markdown.ts";
 import { readContacts, saveContacts } from "./contact-cache.ts";
@@ -252,7 +252,7 @@ export class MobileChatView extends ItemView {
     });
     this.homeSearch = search.createEl("input", {
       type: "search",
-      attr: { placeholder: "搜索助手或聊天", "aria-label": "搜索助手或聊天" },
+      attr: { placeholder: this.plugin.target === "cloud" ? "搜索聊天标题或摘要" : "搜索助手或聊天", "aria-label": "搜索" },
     });
     this.homeSearch.addEventListener("input", () => {
       if (this.searchFrame !== undefined) return;
@@ -516,7 +516,7 @@ export class MobileChatView extends ItemView {
     iconButton(
       this.header,
       "chevron-left",
-      "返回助手列表",
+      this.plugin.target === "cloud" ? "返回最近聊天" : "返回助手列表",
       () => void this.showHome(),
       "pi-phone-round",
     );
@@ -717,7 +717,7 @@ export class MobileChatView extends ItemView {
       if (selection === this.fileSelectionVersion) this.fail("无法添加文件：" + errorText(error));
     }
   }
-  private async selectAgent(agent: AgentRecord, fresh = false) {
+  private async selectAgent(agent: AgentRecord, fresh = false, conversationId?: string) {
     if (!this.plugin.client.connected || !this.plugin.client.description) {
       new Notice(this.plugin.client.isConnecting ? "正在连接…" : "尚未连接，请重试");
       return;
@@ -738,6 +738,10 @@ export class MobileChatView extends ItemView {
     this.resizeInput();
     this.timeline.setText("正在读取对话…");
     try {
+      if (conversationId) {
+        await this.openConversation(conversationId);
+        return;
+      }
       if (fresh) {
         await this.newConversation();
         return;
@@ -2242,9 +2246,11 @@ export class MobileChatView extends ItemView {
     const revision = ++this.prefetchRevision;
     this.pendingRecentPrefetch = Boolean(this.contactMotion?.scrolling);
     if (this.pendingRecentPrefetch) return;
-    const latest = [...latestByAgent(list).values()]
+    const cloud = this.plugin.target === "cloud";
+    const latest = cloud ? recentCloudChats(list) : [...latestByAgent(list).values()]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const ids = latest.slice(0, 12).map((item) => {
+    const ids = latest.slice(0, cloud ? 3 : 12).map((item) => {
+      if (cloud) return item.id;
       const selected = this.app.loadLocalStorage(this.plugin.localKey("selected:" + item.agentId));
       return list.find((entry) => entry.id === selected && entry.agentId === item.agentId && !entry.archive)?.id ?? item.id;
     });
@@ -2294,49 +2300,65 @@ export class MobileChatView extends ItemView {
       this.cachedContacts = agents;
     }
     this.homeAgents = new Map(agents.map(agent => [agent.id, agent]));
-    this.homePinned = this.pinnedAgents(agents);
+    const cloud = this.plugin.target === "cloud";
+    this.homeRows.setAttribute("aria-label", cloud ? "最近聊天" : "通讯录");
+    this.homePinned = cloud ? [] : this.pinnedAgents(agents);
     const featured = query ? [] : this.homePinned;
     const featuredIds = new Set(featured.map(agent => agent.id));
     this.updatePins(featured, latest);
     const rows = this.homeRows;
     const items: HTMLElement[] = [];
-    const matches = agents.filter(
-      (agent) =>
-        !featuredIds.has(agent.id) && (!query ||
-        [agent.name, agent.description, ...agentFolders(agent), latest(agent.id)?.preview ?? ""]
-          .join(" ")
-          .toLocaleLowerCase()
-          .includes(query)),
-    );
-    const recent = matches
-      .filter((agent) => latest(agent.id))
-      .sort((a, b) =>
-        latest(b.id)!.updatedAt.localeCompare(latest(a.id)!.updatedAt),
+    const entries: { id: string; agent: AgentRecord; summary?: ConversationSummary }[] = [];
+    if (cloud) {
+      for (const summary of recentCloudChats(this.summaries, query)) {
+        const agent = this.homeAgents.get(summary.agentId);
+        if (agent) entries.push({ id: summary.id, agent, summary });
+      }
+    } else {
+      const matches = agents.filter(
+        (agent) =>
+          !featuredIds.has(agent.id) && (!query ||
+          [agent.name, agent.description, ...agentFolders(agent), latest(agent.id)?.preview ?? ""]
+            .join(" ")
+            .toLocaleLowerCase()
+            .includes(query)),
       );
-    const others = matches.filter((agent) => !latest(agent.id));
+      const recent = matches
+        .filter((agent) => latest(agent.id))
+        .sort((a, b) =>
+          latest(b.id)!.updatedAt.localeCompare(latest(a.id)!.updatedAt),
+        );
+      const others = matches.filter((agent) => !latest(agent.id));
+      for (const agent of [...recent, ...others])
+        entries.push({ id: agent.id, agent, summary: latest(agent.id) });
+    }
+    const visible = new Set(entries.map(entry => entry.id));
     for (const id of this.homeEntries.keys()) {
-      if (!this.homeAgents.has(id)) this.homeEntries.delete(id);
+      if (!visible.has(id)) this.homeEntries.delete(id);
     }
     const day = new Date().toDateString();
-    for (const agent of [...recent, ...others]) {
-      const summary = latest(agent.id);
+    for (const {id, agent, summary} of entries) {
       const key = JSON.stringify([
         Boolean(client.description), agent.name, agent.description, formatAgentScope(agent), summary?.preview, summary?.status,
-        summary?.updatedAt, summary && day,
+        summary?.updatedAt, summary && day, cloud && summary?.title, agent.id,
       ]);
-      const previous = this.homeEntries.get(agent.id);
+      const previous = this.homeEntries.get(id);
       const entry = previous?.key === key
         ? previous
-        : { key, button: this.renderContact(rows, agent, summary) };
-      this.homeEntries.set(agent.id, entry);
+        : { key, button: this.renderContact(rows, agent, summary, cloud) };
+      this.homeEntries.set(id, entry);
       items.push(entry.button);
     }
-    const loading = !agents.length && !client.description && client.isConnecting;
+    const loading = cloud ? !this.summariesLoaded && (client.connected || client.isConnecting)
+      : !agents.length && !client.description && client.isConnecting;
     this.homeRows.classList.toggle("is-loading-contacts", loading);
     this.homeRows.setAttribute("aria-busy", String(loading));
-    const empty = !agents.length && !client.description ? (loading ? "" : "连接后显示助手")
+    const empty = cloud
+      ? entries.length ? "" : loading ? "正在读取最近聊天…" : !client.connected ? "连接后显示最近聊天"
+        : query ? "没有找到匹配的聊天" : "暂无聊天，点右上角 + 开始新聊天"
+      : !agents.length && !client.description ? (loading ? "" : "连接后显示助手")
       : !agents.length ? "还没有助手，请先在电脑打开 Obot。"
-      : query && !matches.length ? "没有找到，试试助手名字或聊天内容。" : "";
+      : query && !entries.length ? "没有找到，试试助手名字或聊天内容。" : "";
     if (empty) {
       this.homeEmpty ??= rows.createDiv({ cls: "pi-phone-empty" });
       if (this.homeEmpty.textContent !== empty) this.homeEmpty.setText(empty);
@@ -2393,7 +2415,10 @@ export class MobileChatView extends ItemView {
     parent: HTMLElement,
     agent: AgentRecord,
     summary: ConversationSummary | undefined,
+    cloud = false,
   ) {
+    const conversationId = cloud ? summary?.id : undefined;
+    const name = cloud ? summary?.title?.trim() || "未命名对话" : agent.name;
     const brief = summary
       ? describePreview(summary.preview, summary.status === "running")
       : undefined;
@@ -2401,17 +2426,17 @@ export class MobileChatView extends ItemView {
     const scopeText = formatAgentScope(agent);
     const preview = !this.plugin.client.description ? "\u00a0" : running
       ? "正在处理…"
-      : brief?.preview || agent.description ||
+      : brief?.preview || (cloud && summary ? sourceName(summary.source) : agent.description) ||
         (scopeText ? "负责 " + scopeText : "帮你处理笔记与日常任务");
     const button = parent.createEl("button", {
       cls: "pi-phone-contact",
-      attr: { type: "button", "aria-label": "与" + agent.name + "聊天" },
+      attr: { type: "button", "aria-label": cloud ? "打开对话 " + name : "与" + name + "聊天" },
     });
     button.dataset.agentId = agent.id;
     this.avatars.render(button, agent);
     const body = button.createDiv({ cls: "pi-phone-contact-body" });
     const title = body.createDiv({ cls: "pi-phone-contact-title" });
-    title.createEl("strong", { text: agent.name });
+    title.createEl("strong", { text: name });
     if (summary)
       title.createEl("time", {
         text: this.relativeTime(summary.updatedAt),
@@ -2423,7 +2448,10 @@ export class MobileChatView extends ItemView {
       detail.createSpan({ cls: "pi-phone-live-dot", attr: { "aria-hidden": "true" } });
     }
     detail.createSpan({ text: preview });
-    this.bindContact(button, agent.id);
+    if (conversationId) {
+      button.dataset.conversationId = conversationId;
+      button.addEventListener("click", () => void this.selectAgent(agent, false, conversationId));
+    } else this.bindContact(button, agent.id);
     return button;
   }
   private bindContact(button: HTMLButtonElement, agentId: string) {
@@ -2601,7 +2629,7 @@ export class MobileChatView extends ItemView {
   private homeMenu() {
     const sheet = new PhoneSheet(this.app, "Obot");
     sheet.action("settings", "设置与连接", () => this.openSettings());
-    sheet.action("search", "搜索助手或聊天", () => {
+    sheet.action("search", this.plugin.target === "cloud" ? "搜索聊天" : "搜索助手或聊天", () => {
       this.homeSearch.parentElement!.hidden = false;
       this.homeSearch.focus();
     });

@@ -1,5 +1,14 @@
 import type { Conversation, ConversationSummary, ToolEvent } from "./types.ts";
 
+export function recentCloudChats(items: ConversationSummary[], query = "") {
+  const search = query.trim().toLocaleLowerCase();
+  return items.filter(item =>
+    !item.archive && !item.background && !item.execution && !item.parent &&
+    item.source !== "delegation" && item.messageCount > 0 &&
+    (!search || [item.title, item.preview].some(value => value?.toLocaleLowerCase().includes(search)))
+  ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 export function latestByAgent(items: ConversationSummary[]) {
   const latest = new Map<string, ConversationSummary>();
   for (const item of items) {

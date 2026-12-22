@@ -114,7 +114,7 @@ test("shipped stylesheet includes the current phone styles", async () => {
     .replace(data[0], "./assets/dm-sans-latin.woff2"), phone);
 });
 
-test("a saved streamed stage clears the mobile buffer before the next reply", async () => {
+async function createMobileView() {
   const { build } = await import("esbuild");
   const output = await build({
     stdin: {
@@ -134,7 +134,62 @@ test("a saved streamed stage clears the mobile buffer before the next reply", as
     require(name) { assert.equal(name, "obsidian"); return api; },
   });
 
-  const view = Object.create(module.exports.MobileChatView.prototype);
+  return Object.create(module.exports.MobileChatView.prototype);
+}
+
+test("cloud lists individual chats and opens the tapped conversation instead of the last selection", async () => {
+  const view = await createMobileView();
+  const agent = { id: "manager", name: "总管", role: "manager", scope: "", description: "" };
+  const chat = (id, title, preview, date) => ({
+    id, title, preview, updatedAt: "2026-01-" + date + "T13:00:00Z",
+    agentId: agent.id, source: "weixin", messageCount: 2,
+  });
+  const first = chat("a", "项目计划", "讨论", "01");
+  const second = chat("b", "读书", "Notes", "02");
+  const homeList = {};
+  const node = () => ({
+    dataset: {}, children: [], classList: {toggle() {}}, setAttribute() {},
+    createSpan() {}, createDiv: () => node(), createEl: () => node(),
+    addEventListener(type, fn) { this[type] = fn; },
+    insertBefore(child) { this.children.push(child); },
+  });
+  let opened;
+  Object.assign(view, {
+    app: {saveLocalStorage() {}, loadLocalStorage: () => second.id},
+    plugin: {target: "cloud", localKey: key => key, client: {connected: true, description: {agents:[agent]}}},
+    homeList, homeContacts: {parentElement: homeList}, homeSearch: {value: ""},
+    homeRows: node(), homeEntries: new Map(), cachedContacts: [agent],
+    summariesLoaded: true, summaries: [first, second, {...first, id:"hidden", archive:{}},
+      {...second, id:"empty", messageCount:0}, {...second, id:"task", background:true}],
+    avatars: {render(){}, refresh(){}}, controls(){}, relativeTime: () => "今天",
+    saveDraft(){}, renderInteractions(){}, input:{}, generation:0, setScreen(){},
+    resizeInput(){}, timeline:{setText(){}}, openConversation: async id => {opened=id;},
+  });
+  view.renderHome();
+  assert.deepEqual(view.homeRows.children.map(row => row.dataset.conversationId), ["b", "a"]);
+  view.homeRows.children[1].click();
+  assert.equal(opened, "a");
+  view.homeRows = node();
+  view.homeSearch.value = "notes";
+  view.renderHome();
+  assert.equal(view.homeRows.children[0].dataset.conversationId, "b");
+  assert.equal(view.homeRows.children.length, 1);
+  view.homeRows = node();
+  view.homeSearch.value = "计划";
+  view.renderHome();
+  assert.equal(view.homeRows.children[0].dataset.conversationId, "a");
+  view.homeRows = node();
+  view.homeSearch.value = "";
+  view.plugin.target = "desktop";
+  view.pinnedAgents = () => [];
+  view.bindContact = () => {};
+  view.renderHome();
+  assert.equal(view.homeRows.children.length, 1);
+  assert.equal(view.homeRows.children[0].dataset.agentId, agent.id);
+});
+
+test("a saved streamed stage clears the mobile buffer before the next reply", async () => {
+  const view = await createMobileView();
   const id = "chat";
   let visible = "";
   let refreshes = 0;
