@@ -6,7 +6,7 @@ import { webcrypto } from "node:crypto";
 const bundle = await fs.readFile("main.js", "utf8");
 test("legacy desktop pairing survives cloud switching, failure, restart and removal", async () => {
   const module = { exports: {} };
-  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  const api = { setIcon() {}, Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
   runInNewContext(bundle, {
     module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder,
     atob, btoa, URL, require() { return api; },
@@ -50,7 +50,7 @@ test("legacy desktop pairing survives cloud switching, failure, restart and remo
 test("BRAT three-file entry loads with only the Obsidian API", () => {
   const module = { exports: {} };
   const calls = [];
-  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  const api = { setIcon() {}, Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
   runInNewContext(bundle, {
     module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder,
     require(name) { calls.push(name); assert.equal(name, "obsidian"); return api; },
@@ -127,16 +127,16 @@ async function createMobileView() {
     write: false,
   });
   const module = { exports: {} };
-  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  const api = { setIcon() {}, Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
   runInNewContext(output.outputFiles[0].text, {
-    module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder,
+    module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder, clearTimeout,
     require(name) { assert.equal(name, "obsidian"); return api; },
   });
 
   return Object.create(module.exports.MobileChatView.prototype);
 }
 
-test("cloud lists individual chats and opens the tapped conversation instead of the last selection", async () => {
+test("both modes list individual chats and opens the tapped conversation instead of the last selection", async () => {
   const view = await createMobileView();
   const agent = { id: "manager", name: "总管", role: "manager", scope: "", description: "" };
   const chat = (id, title, preview, date) => ({
@@ -148,7 +148,7 @@ test("cloud lists individual chats and opens the tapped conversation instead of 
   const homeList = {};
   const node = () => ({
     dataset: {}, children: [], classList: {toggle() {}}, setAttribute() {},
-    createSpan() {}, createDiv: () => node(), createEl: () => node(),
+    createSpan: () => node(), createDiv: () => node(), createEl: () => node(),
     addEventListener(type, fn) { this[type] = fn; },
     insertBefore(child) { this.children.push(child); },
   });
@@ -180,6 +180,21 @@ test("cloud lists individual chats and opens the tapped conversation instead of 
   view.homeRows = node();
   view.homeSearch.value = "";
   view.plugin.target = "desktop";
+  view.renderHome();
+  assert.deepEqual(view.homeRows.children.map(row => row.dataset.conversationId), ["b", "a"]);
+  view.homeRows = node();
+  view.visibleChats = 40;
+  view.summaries = Array.from({length:1500}, (_, i) => ({...first, id:String(i)}));
+  view.renderHome();
+  assert.equal(view.homeEntries.size, 40);
+  view.homeRows = node();
+  view.summaries = view.summaries.map((row,i) => i === 1499 ? {...row,preview:"远端结果"} : row);
+  view.homeSearch.value = "远端结果";
+  view.renderHome();
+  assert.equal(view.homeRows.children[0].dataset.conversationId, "1499");
+  view.homeSearch.value = "";
+  view.homeRows = node();
+  view.directoryMode = true;
   view.pinnedAgents = () => [];
   view.bindContact = () => {};
   view.renderHome();
@@ -314,7 +329,7 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     statusEl: { toggleClass() {}, hidden: false },
     statusTitle: { textContent: "", setText(v) { this.textContent = v; } },
     statusText: { textContent: "", hidden: false, setText(v) { this.textContent = v; } },
-    homeMode: true, bottomNav: { hidden: false },
+    homeMode: true,
     retryButton: { hidden: true },
     header: { querySelector: () => null },
     responseStatus: null,
@@ -330,7 +345,6 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
     previousRunning: undefined,
   });
   view.controls();
-  assert.equal(view.bottomNav.hidden, false);
   view.plugin.client.connected = false;
   view.plugin.client.isConnecting = true;
   view.controls();
@@ -341,7 +355,6 @@ test("mobile supports multi-folder agentScopes, Office evaluation/blocks/plain-t
   view.plugin.client.connected = true;
   view.plugin.client.description = {};
   view.controls();
-  assert.equal(view.bottomNav.hidden, false);
   assert.equal(icons.at(-1), "square");
   assert.equal(attrs["aria-label"], "停止电脑任务");
   view.input.value = "再补充一条要求";
@@ -358,7 +371,7 @@ test("long streams coalesce paints and preserve the reader's position", async ()
     format: "cjs", external: ["obsidian"], write: false,
   });
   const module = { exports: {} };
-  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  const api = { setIcon() {}, Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
   runInNewContext(output.outputFiles[0].text, {
     module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder, require: () => api,
   });
@@ -409,7 +422,7 @@ test("directory preview is isolated by pairing and contains only display fields"
 
 test("paired cold start has a credential before view registration and never waits for the network", async () => {
   const module = { exports: {} };
-  const api = { Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
+  const api = { setIcon() {}, Plugin: class {}, Component: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {} };
   runInNewContext(bundle, {
     module, exports: module.exports, crypto: webcrypto, TextEncoder, TextDecoder, atob, URL,
     require: () => api,
@@ -428,26 +441,24 @@ test("paired cold start has a credential before view registration and never wait
   await assert.rejects(plugin.onload(), error => error === registered);
 });
 
-test("both connection modes share the two-tab navigation without the Shortcuts bridge", async () => {
-  assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections/);
-  for (const target of ["desktop", "cloud"]) {
-    const view = await createMobileView();
-    const labels = [];
-    const calls = [];
-    const element = () => ({
-      append() {}, setAttribute() {},
-      createEl: element,
-      createSpan({text}) { labels.push(text); },
-      addEventListener(type, callback) { this[type] = callback; },
-    });
-    view.plugin = {target};
-    view.today = {close: () => calls.push("chat"), open: () => calls.push("tasks")};
-    const {chat, tasks} = view.createNavigation({
-      createEl: element, ownerDocument: {createElementNS:element},
-    });
-    assert.deepEqual(labels, ["Chat", "Tasks"]);
-    if (target === "desktop") tasks.click();
-    chat.click();
-    assert.deepEqual(calls, target === "desktop" ? ["tasks", "chat"] : ["chat"]);
-  }
+test("home has no stacked navigation or composer, both modes use the same chat list", async () => {
+  assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections|pi-phone-nav|pi-phone-home-dock/);
+  const css = await fs.readFile("src/mobile/mobile.css", "utf8");
+  assert.doesNotMatch(css, /pi-phone-nav|pi-phone-home-dock/);
+  assert.match(css, /--native-toolbar-clearance/);
+  assert.match(css, /--native-header-bottom/);
+});
+
+test("home merges overlapping requests and avoids repeated renders on unchanged data", async () => {
+  const view = await createMobileView();
+  let calls = 0, queued = 0, renders = 0, warms = 0;
+  Object.assign(view, {
+    plugin: {client: {connected: true, description:{}, call: async () => {calls++; return [];}}},
+    homeRevision: 0, homeMode:true, renderHomeWhenStill(){renders++},
+    prefetchRecent(){warms++}, queueHomeRefresh(){queued++},
+  });
+  await Promise.all([view.refreshHome(), view.refreshHome(), view.refreshHome()]);
+  assert.deepEqual([calls,queued,renders,warms],[1,1,1,1]);
+  await view.refreshHome();
+  assert.deepEqual([calls,queued,renders,warms],[2,1,1,1]);
 });

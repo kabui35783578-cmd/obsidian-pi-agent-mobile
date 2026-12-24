@@ -5,7 +5,6 @@ import { receiptOwner, receiptPositions } from "./collaboration-timeline.ts";
 import { delegationAnchor, isDelegationMessage } from "../shared/delegation.ts";
 import {
   ItemView,
-  addIcon,
   Notice,
   MarkdownRenderer,
   Component,
@@ -25,7 +24,7 @@ import {
 } from "../plugin/ui-elements.ts";
 import { PhoneAvatars } from "./avatar-sync.ts";
 import { remoteId } from "../shared/mobile-wire.ts";
-import { latestByAgent, recentCloudChats, toolSteps } from "../shared/conversation-ui.ts";
+import { latestByAgent, recentChats, toolSteps } from "../shared/conversation-ui.ts";
 import { MarkdownCache } from "../plugin/markdown-cache.ts";
 import { StreamingMarkdownRenderer } from "../plugin/chat/stream-markdown.ts";
 import { readContacts, saveContacts } from "./contact-cache.ts";
@@ -145,7 +144,7 @@ export class MobileChatView extends ItemView {
   private lastChecklist?: RunProgress["checklist"];
   private nativeSizing = false;
   private dirtyStreams = new Set<string>();
-  private streams = new Map<string, { text: string; seq: number; finished?: boolean }>();
+  private streams = new Map<string, { text: string; seq: number; finished?: boolean; started?: boolean }>();
   private streamNodes = new Map<
     string,
     { row: HTMLElement; renderer: StreamingMarkdownRenderer; component?: Component; shown: string }
@@ -170,15 +169,20 @@ export class MobileChatView extends ItemView {
   private homeAgents = new Map<string, AgentRecord>();
   private homePinned: AgentRecord[] = [];
   private homePins?: { key: string; grid: HTMLElement };
-  private bottomNav!: HTMLElement;
+  private directoryMode = false;
+  private visibleChats = 40;
+  private chatListCache?: {source: ConversationSummary[]; ordered: ConversationSummary[]};
+  private orderedChats() {
+    if (this.chatListCache?.source !== this.summaries)
+      this.chatListCache = {source: this.summaries, ordered: recentChats(this.summaries)};
+    return this.chatListCache!.ordered;
+  }
+  private loadingHome = false;
+  private refreshPending = false;
+  private homeFailure = "";
   private homeEmpty?: HTMLElement;
   private homeSearch!: HTMLInputElement;
   private settingsTrigger?: HTMLElement;
-  private homeDock!: HTMLElement;
-  private homeInput!: HTMLTextAreaElement;
-  private homeSend!: HTMLButtonElement;
-  private homeSlash?: SlashMenu;
-  private submittingFromHome = false;
   private homeMode = true;
   private summaries: ConversationSummary[] = [];
   private summariesLoaded = false;
@@ -216,18 +220,15 @@ export class MobileChatView extends ItemView {
     return "messages-square";
   }
   async onOpen() {
-    addIcon(
-      "pi-phone-obsidian",
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5 6.8 6.4 4.5 14.3 10.5 21.5l7.2-2.4 1.8-8.1zM13.5 2.5 11 11l-6.5 3.3M11 11l6.7 8.1M11 11l8.5 0"/></svg>',
-    );
     this.closed = false;
+    this.loadingHome = this.refreshPending = false;
     this.previousRunning = undefined;
     this.shownAttachment = undefined;
     const el = this.contentEl;
     el.empty();
     this.nativeSizing = el.ownerDocument.defaultView?.CSS.supports("field-sizing", "content") ?? false;
     el.addClass("pi-agent-view", "pi-phone-view");
-    this.today = new PhoneToday(el, this.app, this.plugin.client, this.createNavigation(el), (id) => {
+    this.today = new PhoneToday(el, this.app, this.plugin.client, (id) => {
       this.today?.close(false);
       void this.openConversation(id);
     }, (path, agentId) => void this.readNote(path, agentId));
@@ -249,9 +250,15 @@ export class MobileChatView extends ItemView {
     });
     this.homeSearch = search.createEl("input", {
       type: "search",
-      attr: { placeholder: this.plugin.target === "cloud" ? "搜索聊天标题或摘要" : "搜索助手或聊天", "aria-label": "搜索" },
+      attr: { placeholder: "搜索聊天标题或摘要", "aria-label": "搜索" },
+    });
+    const cancel = search.createEl("button", { text: "取消", attr: {type:"button"} });
+    cancel.onclick = () => this.closeSearch();
+    this.homeSearch.addEventListener("keydown", e => {
+      if (e.key === "Escape") this.closeSearch();
     });
     this.homeSearch.addEventListener("input", () => {
+      this.visibleChats = 40;
       if (this.searchFrame !== undefined) return;
       this.searchFrame = el.ownerDocument.defaultView!.requestAnimationFrame(() => {
         this.searchFrame = undefined;
@@ -270,41 +277,6 @@ export class MobileChatView extends ItemView {
       if (this.pendingHomeRender) this.renderHome();
       if (this.pendingRecentPrefetch) this.prefetchRecent(this.summaries);
     });
-    this.homeDock = this.home.createDiv({ cls: "pi-phone-home-dock" });
-    iconButton(
-      this.homeDock,
-      "pi-phone-obsidian",
-      "返回 Obsidian 笔记",
-      () => void this.plugin.leaveChat(),
-      "pi-phone-round pi-phone-return",
-    );
-    const homeComposer = this.homeDock.createDiv({
-      cls: "pi-chat-composer",
-    });
-    const homeLine = homeComposer.createDiv({ cls: "pi-composer-line" });
-    this.homeInput = homeLine.createEl("textarea", {
-      attr: {
-        rows: "1",
-        placeholder: "给助手发送消息",
-        "aria-label": "给常用助手发送消息",
-      },
-    });
-    this.homeInput.addEventListener("input", () => {
-      this.resizeHomeInput();
-      this.updateHomeSend(Boolean(this.plugin.client.description?.agents?.length));
-    });
-    this.homeSend = iconButton(
-      homeLine,
-      "arrow-up",
-      "发送给常用助手",
-      () => void this.sendFromHome(),
-      "pi-send-button",
-    );
-    if (this.homeSlash) this.removeChild(this.homeSlash);
-    this.homeSlash = this.addChild(new SlashMenu(homeComposer, this.homeInput, (text) => {
-      this.homeInput.value = text;
-      void this.sendFromHome();
-    }));
     this.timeline = el.createDiv({
       cls: "pi-chat-messages pi-phone-messages",
       attr: { "aria-label": "助手聊天" },
@@ -350,8 +322,12 @@ export class MobileChatView extends ItemView {
     this.homeFileInput.hidden = true;
     const attachment = line.createDiv({ cls: "pi-phone-add-file" });
     setIcon(attachment.createSpan({ attr: { "aria-hidden": "true" } }), "plus");
-    if (this.plugin.target === "cloud") attachment.style.display = "none";
+
     const picker = this.createAttachmentInput(attachment);
+    if (this.plugin.target === "cloud") {
+      picker.setAttribute("aria-label", "引用同步库文件名");
+      picker.addEventListener("click", () => new Notice("云端只引用文件名，不上传手机文件"));
+    }
     // WebKit can anchor its native menu to this rendered input. Preserve the
     // editor's focus on press and let the input's normal click open the picker.
     const preserveEditor = (event: MouseEvent) => {
@@ -417,7 +393,6 @@ export class MobileChatView extends ItemView {
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
-    this.homeSlash?.close();
     this.closeSettings();
     this.markdownCache.clear();
     this.clearStreamNodes();
@@ -466,6 +441,7 @@ export class MobileChatView extends ItemView {
     const { client } = this.plugin;
     this.error = "";
     this.controls();
+    if (client.connected && this.homeFailure) return this.refreshHome();
     if (!client.connected && client.credential) {
       this.retryButton.disabled = true;
       try {
@@ -490,28 +466,22 @@ export class MobileChatView extends ItemView {
     this.header.hidden = this.homeMode && !this.plugin.client.credential && !this.plugin.client.description;
     if (this.header.hidden) return;
     if (this.homeMode) {
-      const account = iconButton(
-        this.header,
-        "user-round",
-        "设置与连接",
-        () => this.homeMenu(),
-        "pi-phone-round pi-phone-account pi-phone-host",
-      );
-      const icon = account.firstElementChild;
-      if (icon) account.createSpan({ cls: "pi-phone-account-disc" }).append(icon);
-      iconButton(
-        this.header,
-        "plus",
-        "查找助手或开始新聊天",
-        () => this.startChat(),
-        "pi-phone-round",
-      );
+      const account = this.header.createEl("button", {
+        cls: "pi-phone-account pi-phone-host",
+        attr: {type:"button", "aria-label":"聊天菜单与连接设置"},
+      });
+      account.createEl("strong", { text: this.directoryMode ? "助手" : "聊天" });
+      const source = account.createSpan({cls:"pi-source-label"});
+      source.createSpan({text:this.plugin.target === "cloud" ? "云端" : "电脑"});
+      setIcon(source.createSpan(), "chevron-down");
+      account.onclick = () => this.homeMenu();
+      iconButton(this.header, "square-pen", "开始新聊天", () => this.startChat(), "pi-phone-round pi-write");
       return;
     }
     iconButton(
       this.header,
       "chevron-left",
-      this.plugin.target === "cloud" ? "返回最近聊天" : "返回助手列表",
+      this.directoryMode ? "返回助手列表" : "返回最近聊天",
       () => void this.showHome(),
       "pi-phone-round",
     );
@@ -528,7 +498,7 @@ export class MobileChatView extends ItemView {
     identity.addEventListener("click", () => this.chatMenu());
     iconButton(
       this.header,
-      "monitor",
+      this.plugin.target === "cloud" ? "cloud" : "monitor",
       "连接与状态",
       () => this.connectionInfo(),
       "pi-phone-round pi-phone-host",
@@ -550,11 +520,6 @@ export class MobileChatView extends ItemView {
         : streamed ? { phase: "responding" } : conversation?.progress,
       Boolean(conversation && this.activeInteractions(conversation.id).length > 0),
     );
-  }
-  private updateHomeSend(hasAgent: boolean) {
-    const disabled = !this.plugin.client.connected || this.sending || this.submittingFromHome ||
-      !hasAgent || !this.homeInput.value.trim();
-    if (disabled !== this.homeSend.disabled) this.homeSend.disabled = disabled;
   }
   private updateSendButton() {
     const client = this.plugin.client;
@@ -596,7 +561,7 @@ export class MobileChatView extends ItemView {
     this.statusEl.hidden =
       !this.error &&
       (client.connected || client.isConnecting || (this.homeMode && !client.credential));
-    this.retryButton.hidden = client.connected || !client.credential;
+    this.retryButton.hidden = (client.connected && !this.homeFailure) || !client.credential;
     const host = this.header.querySelector(".pi-phone-host");
     host?.classList.toggle("is-connected", client.connected);
     host?.classList.toggle("is-connecting", client.isConnecting);
@@ -611,23 +576,6 @@ export class MobileChatView extends ItemView {
     this.input.placeholder = this.conversation?.archive
       ? "已归档，点助手名开始新聊天"
       : "问问" + (this.agent?.name ?? "助手") + "…";
-    this.bottomNav.hidden = !client.credential && !client.description;
-    if (this.homeDock)
-      this.homeDock.hidden = this.bottomNav.hidden || !this.homeMode;
-    if (this.homeInput && this.homeSend) {
-      const agent = this.composerAgent();
-      const homePlaceholder = agent
-        ? "问问" + agent.name + "…"
-        : client.isConnecting ? "问问助手…" : "连接后即可发送";
-      if (this.homeInput.placeholder !== homePlaceholder)
-        this.homeInput.placeholder = homePlaceholder;
-      this.homeInput.disabled = this.submittingFromHome;
-      this.updateHomeSend(Boolean(agent && client.description));
-      this.homeSend.setAttribute(
-        "aria-label",
-        agent ? "发送给" + agent.name : "发送",
-      );
-    }
     const attachmentName = this.imageAttachment?.name ?? this.attachment?.path ?? "";
     if (this.shownAttachment === attachmentName) return;
     this.shownAttachment = attachmentName;
@@ -675,7 +623,15 @@ export class MobileChatView extends ItemView {
     input.addEventListener("change", () => {
       const file = input.files?.[0];
       input.value = "";
-      if (file) void this.attachLocalFile(file);
+      if (!file) return;
+      if (this.plugin.target === "cloud") {
+        if (!this.conversation || this.homeMode || this.input.disabled) return;
+        const name = file.name.replace(/[\r\n]/g, " ");
+        this.input.setRangeText("「" + name + "」", this.input.selectionStart, this.input.selectionEnd, "end");
+        this.input.dispatchEvent(new this.input.ownerDocument.defaultView!.Event("input"));
+        this.input.focus();
+
+      } else void this.attachLocalFile(file);
     });
     return input;
   }
@@ -683,7 +639,6 @@ export class MobileChatView extends ItemView {
     const selection = ++this.fileSelectionVersion;
     const generation = this.generation;
     const wasHome = this.homeMode;
-    const homeText = wasHome ? this.homeInput.value : "";
     try {
       const value = await readPhoneFile(file);
       if (value.kind === "text" && value.text.endsWith("[附件内容过长，已截断；不能将片段当作完整文件。]"))
@@ -696,12 +651,6 @@ export class MobileChatView extends ItemView {
         if (!agent || !this.plugin.client.connected) throw Error("请先连接电脑并选择助手");
         await this.selectAgent(agent);
         if (selection !== this.fileSelectionVersion || !this.conversation || this.homeMode || this.agent?.id !== agent.id) return;
-        if (homeText && this.homeInput.value === homeText) {
-          this.input.value = [this.input.value, homeText].filter(Boolean).join("\n");
-          this.homeInput.value = "";
-          this.resizeHomeInput();
-          this.resizeInput();
-        }
       }
       if (!this.conversation) throw Error("请先打开聊天");
       this.attachment = value.kind === "text" ? { path: value.name, text: value.text, local: true } : undefined;
@@ -1019,7 +968,7 @@ export class MobileChatView extends ItemView {
       this.controls();
       if (!client.connected) {
         if (this.homeMode && !client.description && client.credential) this.renderHomeWhenStill();
-        this.today?.refresh();
+        if (this.today?.isOpen) this.today.refresh();
         return;
       }
       if (client.description) {
@@ -1029,7 +978,7 @@ export class MobileChatView extends ItemView {
           void this.refreshHome();
         } else {
           this.refreshAvatars();
-          this.today?.refresh();
+          if (this.today?.isOpen) this.today.refresh();
           if (this.conversation?.id) void this.refreshInteractions(this.conversation.id);
         }
       } else if (!this.describing) {
@@ -1047,6 +996,7 @@ export class MobileChatView extends ItemView {
       this.conversationCache.clear();
       this.summariesLoaded = false;
       this.homeRevision++;
+      this.loadingHome = this.refreshPending = false;
       this.prefetchRevision++;
       this.artifactActivity.clear();
       for (const activity of event.artifacts ?? []) this.rememberArtifactActivity(activity);
@@ -1106,15 +1056,18 @@ export class MobileChatView extends ItemView {
       const before = this.streams.get(event.conversationId);
       if (before && event.remoteSequence <= before.seq) return;
       const previousText = before?.finished ? "" : before?.text ?? "";
+      const started = !before?.finished && (before?.started ?? /\S/.test(previousText));
+      const firstContent = !started && /\S/.test(event.delta);
       this.streams.set(event.conversationId, {
         text: previousText + event.delta,
+        started: started || firstContent,
         seq: event.remoteSequence,
       });
       if (!this.homeMode &&
           (event.conversationId === this.conversation?.id || this.delegationViews.has(event.conversationId))) {
         this.dirtyStreams.add(event.conversationId);
         if (!this.settings && event.conversationId === this.conversation?.id &&
-            !previousText.trim() && event.delta.trim()) {
+            firstContent) {
           this.ensureStreamNode(event.conversationId);
           this.flushStreams();
           if (this.artifactActivity.has(event.conversationId)) this.renderArtifactActivity(event.conversationId);
@@ -1122,7 +1075,7 @@ export class MobileChatView extends ItemView {
         } else this.scheduleStream();
       }
     } else if (event.type === "chat.progress") {
-      if (this.conversation && event.conversationId === this.conversation.id) {
+      if (!this.homeMode && this.conversation && event.conversationId === this.conversation.id) {
         this.conversation.progress = event.progress;
         this.updateResponseStatus();
         this.updateProgress(event.progress);
@@ -1137,7 +1090,7 @@ export class MobileChatView extends ItemView {
         if (event.id !== this.conversation?.id) this.streams.delete(event.id);
         else if (!stream.finished) this.streams.set(event.id, { ...stream, finished: true });
       }
-      if (event.id === this.conversation?.id) {
+      if (!this.homeMode && event.id === this.conversation?.id) {
         if (event.status !== "running") {
           this.updateProgress(undefined);
           this.queueRefresh();
@@ -1652,7 +1605,7 @@ export class MobileChatView extends ItemView {
       this.streamFrame = undefined;
       // Markdown parsing reads the whole response. Merge deltas on long replies.
       const length = this.streams.get(this.conversation?.id ?? "")?.text.length ?? 0;
-      const interval = length > 16000 ? 48 : length > 4000 ? 30 : 0;
+      const interval = length > 32000 ? 80 : length > 8000 ? 48 : length > 2000 ? 32 : 16;
       if (now - this.lastStreamPaint < interval && this.dirtyStreams.size) {
         this.scheduleStream();
         return;
@@ -2104,42 +2057,8 @@ export class MobileChatView extends ItemView {
     this.input.style.height =
       Math.min(120, Math.max(38, this.input.scrollHeight)) + "px";
   }
-  private createNavigation(root: HTMLElement) {
-    const nav = this.bottomNav = root.createEl("nav", {
-      cls: "pi-phone-nav", attr: { "aria-label": "底部导航" },
-    });
-    const tab = (label: string, path: string, run: () => void) => {
-      const button = nav.createEl("button", { attr: { type: "button" } });
-      const svg = root.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("viewBox", "0 0 24 24");
-      svg.setAttribute("aria-hidden", "true");
-      const shape = root.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "path");
-      shape.setAttribute("d", path);
-      svg.append(shape);
-      button.append(svg);
-      button.createSpan({ text: label });
-      button.addEventListener("click", () => {
-        this.slashMenu?.close();
-        this.homeSlash?.close();
-        run();
-      });
-      return button;
-    };
-    const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => { this.today?.close(false); });
-    chat.setAttribute("aria-current", "page");
-    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => {
-      if (this.plugin.target === "cloud") {
-        new Notice("云端任务请在聊天里询问总管");
-        return;
-      }
-      this.today?.open();
-    });
-    return { chat, tasks };
-  }
-
   private setScreen(home: boolean) {
     this.slashMenu?.close();
-    this.homeSlash?.close();
     if(home)for(const view of this.delegationViews.values())view.closeDetail(true);
     this.homeMode = home;
     if (!home) {
@@ -2194,18 +2113,29 @@ export class MobileChatView extends ItemView {
     }
     if (this.contentEl.querySelector(".pi-slash-menu:not([hidden])")) {
       this.slashMenu?.close();
-      this.homeSlash?.close();
       return;
     }
     if (!this.homeMode) {
       void this.showHome();
       return;
     }
-    if (!this.homeSearch.parentElement?.hidden) {
-      this.homeSearch.value = "";
-      this.homeSearch.parentElement!.hidden = true;
-      this.renderHome();
-    }
+    if (!this.homeSearch.parentElement?.hidden) this.closeSearch();
+    else if (this.directoryMode) this.toggleDirectory();
+    else void this.plugin.leaveChat();
+  }
+  private closeSearch() {
+    this.homeSearch.blur();
+    this.homeSearch.value = "";
+    this.homeSearch.parentElement!.hidden = true;
+    this.visibleChats = 40;
+    this.renderHome();
+  }
+  private toggleDirectory() {
+    this.directoryMode = !this.directoryMode;
+    this.homeSearch.placeholder = this.directoryMode ? "搜索助手" : "搜索聊天标题或摘要";
+    this.homeList.scrollTop = 0;
+    this.renderHeader();
+    this.closeSearch();
   }
   private queueHomeRefresh() {
     if (this.homeRefreshTimer) return;
@@ -2218,7 +2148,12 @@ export class MobileChatView extends ItemView {
     if (!this.plugin.client.connected || !this.plugin.client.description) return;
     clearTimeout(this.homeRefreshTimer);
     this.homeRefreshTimer = undefined;
-    this.today?.refresh();
+    if (this.today?.isOpen) this.today.refresh();
+    if (this.loadingHome) {
+      this.refreshPending = true;
+      return;
+    }
+    this.loadingHome = true;
     const revision = ++this.homeRevision;
     try {
       const list =
@@ -2226,27 +2161,32 @@ export class MobileChatView extends ItemView {
           "conversation.list",
         );
       if (this.closed || revision !== this.homeRevision) return;
-      const changed = !this.summariesLoaded || !sameConversationData(this.summaries, list);
-      this.summaries = list;
+      const changed = !!this.homeFailure || !this.summariesLoaded || !sameConversationData(this.summaries, list);
+      if (this.homeFailure && this.homeMode) this.error = "";
+      this.homeFailure = "";
+      if (changed) this.summaries = list;
       this.summariesLoaded = true;
       if (this.homeMode && changed) this.renderHomeWhenStill();
-      if (this.homeMode && !this.settings && !this.today?.isOpen) this.prefetchRecent(list);
+      if (changed && this.homeMode && !this.settings && !this.today?.isOpen) this.prefetchRecent(list);
     } catch (error) {
-      if (revision === this.homeRevision && this.homeMode) this.fail(error);
+      if (!this.closed && revision === this.homeRevision && this.homeMode) {
+        this.homeFailure = "聊天加载失败，请重试";
+        this.renderHomeWhenStill();
+        this.fail(error);
+      }
+    } finally {
+      if (revision === this.homeRevision) {
+        this.loadingHome = false;
+        if (this.refreshPending && this.homeMode && !this.closed) this.queueHomeRefresh();
+        this.refreshPending = false;
+      }
     }
   }
   private prefetchRecent(list: ConversationSummary[]) {
     const revision = ++this.prefetchRevision;
     this.pendingRecentPrefetch = Boolean(this.contactMotion?.scrolling);
     if (this.pendingRecentPrefetch) return;
-    const cloud = this.plugin.target === "cloud";
-    const latest = cloud ? recentCloudChats(list) : [...latestByAgent(list).values()]
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const ids = latest.slice(0, cloud ? 3 : 12).map((item) => {
-      if (cloud) return item.id;
-      const selected = this.app.loadLocalStorage(this.plugin.localKey("selected:" + item.agentId));
-      return list.find((entry) => entry.id === selected && entry.agentId === item.agentId && !entry.archive)?.id ?? item.id;
-    });
+    const ids = (list === this.summaries ? this.orderedChats() : recentChats(list)).slice(0, 2).map(item => item.id);
     setTimeout(async () => {
       for (const id of ids) {
         if (this.closed || !this.homeMode || this.settings || this.today?.isOpen || revision !== this.prefetchRevision) return;
@@ -2270,12 +2210,12 @@ export class MobileChatView extends ItemView {
       this.homeList.append(this.homeContacts);
     }
     const query = this.homeSearch.value.trim().toLocaleLowerCase();
-    const latestMap = latestByAgent(this.summaries);
+    const latestMap = this.directoryMode ? latestByAgent(this.summaries) : new Map<string, ConversationSummary>();
     const latest = (id: string) => latestMap.get(id);
     const agents = [
       ...(this.plugin.client.description?.agents ?? this.cachedContacts),
     ] as AgentRecord[];
-    if (this.plugin.client.description) agents.sort(
+    if (this.directoryMode && this.plugin.client.description) agents.sort(
       (a, b) =>
         Number(b.role === "manager") - Number(a.role === "manager") ||
         (latest(b.id)?.updatedAt ?? "").localeCompare(
@@ -2288,24 +2228,29 @@ export class MobileChatView extends ItemView {
       const order = new Map(this.cachedContacts.map((agent, i) => [agent.id, i]));
       agents.sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
     }
-    if (client.connected && client.description && !query) {
+    if (client.connected && client.description && !query && !this.directoryMode) {
       if (!sameConversationData(this.cachedContacts, agents)) saveContacts(this.app, client.credential, agents);
       this.cachedContacts = agents;
     }
     this.homeAgents = new Map(agents.map(agent => [agent.id, agent]));
-    const cloud = this.plugin.target === "cloud";
-    this.homeRows.setAttribute("aria-label", cloud ? "最近聊天" : "通讯录");
-    this.homePinned = cloud ? [] : this.pinnedAgents(agents);
+    const chats = !this.directoryMode;
+    this.homeRows.setAttribute("aria-label", chats ? "最近聊天" : "通讯录");
+    this.homePinned = chats ? [] : this.pinnedAgents(agents);
     const featured = query ? [] : this.homePinned;
     const featuredIds = new Set(featured.map(agent => agent.id));
     this.updatePins(featured, latest);
     const rows = this.homeRows;
     const items: HTMLElement[] = [];
     const entries: { id: string; agent: AgentRecord; summary?: ConversationSummary }[] = [];
-    if (cloud) {
-      for (const summary of recentCloudChats(this.summaries, query)) {
+    let more = false;
+    if (chats) {
+      for (const summary of this.orderedChats()) {
+        if (query && !summary.title?.toLocaleLowerCase().includes(query) &&
+            !summary.preview?.toLocaleLowerCase().includes(query)) continue;
         const agent = this.homeAgents.get(summary.agentId);
-        if (agent) entries.push({ id: summary.id, agent, summary });
+        if (!agent) continue;
+        if (entries.length >= this.visibleChats) { more = true; break; }
+        entries.push({ id: summary.id, agent, summary });
       }
     } else {
       const matches = agents.filter(
@@ -2333,22 +2278,27 @@ export class MobileChatView extends ItemView {
     for (const {id, agent, summary} of entries) {
       const key = JSON.stringify([
         Boolean(client.description), agent.name, agent.description, formatAgentScope(agent), summary?.preview, summary?.status,
-        summary?.updatedAt, summary && day, cloud && summary?.title, agent.id,
+        summary?.updatedAt, summary && day, chats && summary?.title, agent.id, summary?.source,
       ]);
       const previous = this.homeEntries.get(id);
       const entry = previous?.key === key
         ? previous
-        : { key, button: this.renderContact(rows, agent, summary, cloud) };
+        : { key, button: this.renderContact(rows, agent, summary, chats) };
       this.homeEntries.set(id, entry);
       items.push(entry.button);
     }
-    const loading = cloud ? !this.summariesLoaded && (client.connected || client.isConnecting)
+    if (more) {
+      const next = rows.createEl("button", {text:"显示更多聊天",cls:"pi-show-chats"});
+      next.onclick = () => { this.visibleChats += 40; this.renderHome(); };
+      items.push(next);
+    }
+    const loading = chats ? !this.homeFailure && !this.summariesLoaded && (client.connected || client.isConnecting)
       : !agents.length && !client.description && client.isConnecting;
     this.homeRows.classList.toggle("is-loading-contacts", loading);
     this.homeRows.setAttribute("aria-busy", String(loading));
-    const empty = cloud
-      ? entries.length ? "" : loading ? "正在读取最近聊天…" : !client.connected ? "连接后显示最近聊天"
-        : query ? "没有找到匹配的聊天" : "暂无聊天，点右上角 + 开始新聊天"
+    const empty = chats
+      ? entries.length ? "" : this.homeFailure ? this.homeFailure : loading ? "正在读取最近聊天…" : !client.connected ? "连接后显示最近聊天"
+        : query ? "没有找到匹配的聊天" : "还没有聊天，点右上角开始新对话"
       : !agents.length && !client.description ? (loading ? "" : "连接后显示助手")
       : !agents.length ? "还没有助手，请先在电脑打开 Obot。"
       : query && !entries.length ? "没有找到，试试助手名字或聊天内容。" : "";
@@ -2366,7 +2316,7 @@ export class MobileChatView extends ItemView {
       if (item === next) next = next.nextElementSibling;
       else rows.insertBefore(item, next);
     }
-    this.avatars.refresh(this.homeContacts, agents);
+    if (!chats) this.avatars.refresh(this.homeContacts, agents);
     this.contactMotion?.sync();
     this.controls();
   }
@@ -2408,10 +2358,10 @@ export class MobileChatView extends ItemView {
     parent: HTMLElement,
     agent: AgentRecord,
     summary: ConversationSummary | undefined,
-    cloud = false,
+    chat = false,
   ) {
-    const conversationId = cloud ? summary?.id : undefined;
-    const name = cloud ? summary?.title?.trim() || "未命名对话" : agent.name;
+    const conversationId = chat ? summary?.id : undefined;
+    const name = chat ? summary?.title?.trim() || "未命名对话" : agent.name;
     const brief = summary
       ? describePreview(summary.preview, summary.status === "running")
       : undefined;
@@ -2419,14 +2369,18 @@ export class MobileChatView extends ItemView {
     const scopeText = formatAgentScope(agent);
     const preview = !this.plugin.client.description ? "\u00a0" : running
       ? "正在处理…"
-      : brief?.preview || (cloud && summary ? sourceName(summary.source) : agent.description) ||
+      : brief?.preview || (chat && summary ? sourceName(summary.source) : agent.description) ||
         (scopeText ? "负责 " + scopeText : "帮你处理笔记与日常任务");
     const button = parent.createEl("button", {
       cls: "pi-phone-contact",
-      attr: { type: "button", "aria-label": cloud ? "打开对话 " + name : "与" + name + "聊天" },
+      attr: { type: "button", "aria-label": chat ? "打开对话 " + name : "与" + name + "聊天" },
     });
     button.dataset.agentId = agent.id;
-    this.avatars.render(button, agent);
+    if (chat && summary) {
+      const mark = button.createSpan({ cls:"pi-chat-mark", attr:{"aria-hidden":"true"} });
+      mark.dataset.source = summary.source;
+      setIcon(mark, summary.source === "weixin" ? "messages-square" : summary.source === "desktop" ? "monitor" : "message-circle");
+    } else this.avatars.render(button, agent);
     const body = button.createDiv({ cls: "pi-phone-contact-body" });
     const title = body.createDiv({ cls: "pi-phone-contact-title" });
     title.createEl("strong", { text: name });
@@ -2440,6 +2394,8 @@ export class MobileChatView extends ItemView {
       detail.addClass("is-running");
       detail.createSpan({ cls: "pi-phone-live-dot", attr: { "aria-hidden": "true" } });
     }
+    if (chat && this.homeAgents.size > 1 && !running)
+      detail.createSpan({cls:"pi-chat-author", text:agent.name});
     detail.createSpan({ text: preview });
     if (conversationId) {
       button.dataset.conversationId = conversationId;
@@ -2460,36 +2416,6 @@ export class MobileChatView extends ItemView {
   private composerAgent() {
     const agents = (this.plugin.client.description?.agents ?? this.cachedContacts) as AgentRecord[];
     return this.pinnedAgents(agents)[0] ?? agents.find((agent) => agent.role === "manager") ?? agents[0];
-  }
-  private resizeHomeInput() {
-    if (this.nativeSizing || !this.homeInput) return;
-    this.homeInput.style.height = "auto";
-    this.homeInput.style.height =
-      Math.min(120, Math.max(38, this.homeInput.scrollHeight)) + "px";
-  }
-  private async sendFromHome() {
-    const text = this.homeInput.value.trim();
-    const agent = this.composerAgent();
-    if (!text || !agent || !this.plugin.client.description || this.sending || this.submittingFromHome || !this.plugin.client.connected) return;
-    this.submittingFromHome = true;
-    this.homeSlash?.close();
-    this.controls();
-    try {
-      await this.selectAgent(agent);
-      const conversation = this.conversation;
-      if (this.closed || this.homeMode || !conversation || conversation.agentId !== agent.id) return;
-      const existingDraft = this.input.value.trim();
-      this.input.value = [this.input.value, text].filter(Boolean).join("\n");
-      this.saveDraft();
-      this.homeInput.value = "";
-      this.resizeInput();
-      if (!existingDraft && !conversation.archive && conversation.status !== "running" && !this.outbox())
-        await this.sendOrStop();
-    } finally {
-      this.submittingFromHome = false;
-      this.resizeHomeInput();
-      this.controls();
-    }
   }
   private pinnedAgents(agents: AgentRecord[]) {
     const stored = this.app.loadLocalStorage(
@@ -2622,10 +2548,15 @@ export class MobileChatView extends ItemView {
   private homeMenu() {
     const sheet = new PhoneSheet(this.app, "Obot");
     sheet.action("settings", "设置与连接", () => this.openSettings());
-    sheet.action("search", this.plugin.target === "cloud" ? "搜索聊天" : "搜索助手或聊天", () => {
+    sheet.action("search", this.directoryMode ? "搜索助手" : "搜索聊天", () => {
       this.homeSearch.parentElement!.hidden = false;
+      this.homeList.scrollTop = 0;
       this.homeSearch.focus();
     });
+    sheet.action(this.directoryMode ? "messages-square" : "users", this.directoryMode ? "最近聊天" : "助手列表", () => this.toggleDirectory());
+    if (this.plugin.target !== "cloud")
+      sheet.action("list-checks", "今天", () => this.today?.open());
+    sheet.action("book-open", "返回 Obsidian 笔记", () => void this.plugin.leaveChat());
     if (this.plugin.target !== "cloud") sheet.action("paperclip", "添加本地文件", () => this.homeFileInput.click());
     sheet.open();
   }

@@ -1,11 +1,9 @@
 import type { Conversation, ConversationSummary, ToolEvent } from "./types.ts";
 
-export function recentCloudChats(items: ConversationSummary[], query = "") {
-  const search = query.trim().toLocaleLowerCase();
+export function recentChats(items: ConversationSummary[]) {
   return items.filter(item =>
     !item.archive && !item.background && !item.execution && !item.parent &&
-    item.source !== "delegation" && item.messageCount > 0 &&
-    (!search || [item.title, item.preview].some(value => value?.toLocaleLowerCase().includes(search)))
+    item.source !== "delegation" && item.messageCount > 0
   ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 

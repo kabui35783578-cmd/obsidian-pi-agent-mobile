@@ -28,7 +28,6 @@ export class PhoneToday {
   private screen?: HTMLElement;
   private lastList?: unknown[];
   private renderFrame?: number;
-  private badgeCount = -1;
   private body?: HTMLElement;
   private back?: HTMLButtonElement;
   private title?: HTMLElement;
@@ -41,7 +40,6 @@ export class PhoneToday {
     private root: HTMLElement,
     private app: App,
     private client: MobileClient,
-    private tabs: { chat: HTMLButtonElement; tasks: HTMLButtonElement },
     private openChat: (id: string) => void,
     private openNote: (path: string, agentId: string) => void,
   ) {}
@@ -76,8 +74,6 @@ export class PhoneToday {
     }, "pi-phone-round");
     this.body = page.createDiv({ cls: "pi-phone-today-body" });
     this.root.addClass("is-today-open");
-    this.tabs.chat.removeAttribute("aria-current");
-    this.tabs.tasks.setAttribute("aria-current", "page");
     this.lastListTop = 0;
     this.render();
     this.back.focus({ preventScroll: true });
@@ -112,9 +108,7 @@ export class PhoneToday {
     this.screen?.remove();
     this.screen = this.body = this.title = this.back = undefined;
     this.root.removeClass("is-today-open");
-    this.tabs.tasks.removeAttribute("aria-current");
-    this.tabs.chat.setAttribute("aria-current", "page");
-    if (restoreFocus) this.tabs.chat.focus({ preventScroll: true });
+    if (restoreFocus) this.root.querySelector<HTMLElement>(".pi-phone-account")?.focus({preventScroll:true});
   }
 
   dispose() {
@@ -246,12 +240,6 @@ export class PhoneToday {
   }
 
   private render() {
-    const pending = this.client.connected ? this.todos?.total ?? 0 : 0;
-    if (this.badgeCount !== pending) {
-      this.badgeCount = pending;
-      this.tabs.tasks.toggleAttribute("data-pending", pending > 0);
-      this.tabs.tasks.setAttribute("aria-label", pending ? `Tasks，${pending} 项待办` : "Tasks");
-    }
     const body = this.body;
     if (!body) return;
     if (this.detail) {
