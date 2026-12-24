@@ -2825,7 +2825,7 @@ body.is-mobile.pi-phone-active .modal-container {
   --pi-bubble: #f5f5f5;
   --pi-artifact-card: #ffffff;
   --pi-artifact-card-active: #f5f5f5;
-  --pi-user-bubble: #116960;
+  --pi-user-bubble: #111111;
   --pi-user-ink: #ffffff;
   --pi-pill: #ffffff;
   --pi-ok: #176941;
@@ -2849,7 +2849,7 @@ body.is-mobile.pi-phone-active .modal-container {
   --pi-bubble: #202020;
   --pi-artifact-card: #141414;
   --pi-artifact-card-active: #202020;
-  --pi-user-bubble: #a1e4d8;
+  --pi-user-bubble: #ececec;
   --pi-user-ink: #141414;
   --pi-pill: #1e1e21;
   --pi-ok: #58c88f;
@@ -2874,13 +2874,23 @@ body.is-mobile.pi-phone-active .modal-container {
   text-size-adjust: 100%;
   container-type: inline-size;
   --pi-bottom-gap: max(0px, calc(var(--pi-safe-bottom, 0px) - var(--keyboard-height, 0px)));
-  --pi-accent: #126f68;
   --pi-float-shadow: 0 3px 14px rgb(0 0 0 / 9%), 0 1px 3px rgb(0 0 0 / 4%);
   --pi-float-bg: var(--pi-pill);
   --pi-bottom-fade: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--pi-canvas) 48%, transparent) 40%, color-mix(in srgb, var(--pi-canvas) 82%, transparent));
 }
 .theme-dark .pi-phone-view { --pi-float-shadow: 0 4px 16px rgb(0 0 0 / 36%); }
-.theme-dark .pi-phone-view { --pi-accent: #79d4c9; }
+/* Only the small control surfaces blur. The full-width gaps pass touches to the list. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, white 80%, transparent)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    .pi-phone-view {
+      --pi-float-bg: color-mix(in srgb, var(--pi-pill) 84%, transparent);
+    }
+    .pi-phone-view :is(.pi-phone-round, .pi-phone-identity, .pi-chat-composer, .pi-phone-today-header h1, .pi-phone-response-status) {
+      -webkit-backdrop-filter: blur(15px) saturate(135%);
+      backdrop-filter: blur(15px) saturate(135%);
+    }
+  }
+}
 .pi-phone-view [hidden] { display: none !important; }
 :is(.pi-phone-view, .pi-phone-modal) :is(.pi-avatar-art, .pi-avatar-art img) {
   border: 0;
@@ -2888,69 +2898,22 @@ body.is-mobile.pi-phone-active .modal-container {
   box-shadow: none;
 }
 .pi-phone-view .pi-phone-header {
-  position: relative;
-  flex: none;
+  position: absolute;
+  inset: var(--pi-safe-top, 0px) var(--pi-safe-right, 0px) auto var(--pi-safe-left, 0px);
   z-index: 5;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) 44px;
-  align-items: center;
   justify-items: center;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   height: 56px;
-  min-height: 0;
-  box-sizing: border-box;
-  padding: 6px 10px;
-  border: none;
-  background: var(--pi-canvas);
-}
-.pi-phone-view.is-home .pi-phone-header {
-  display: flex;
-  justify-content: space-between;
-  padding: 6px 14px 6px 20px;
-  height: 62px;
-}
-.pi-phone-view .pi-phone-header > button:is(.pi-phone-round, .pi-phone-identity, .pi-phone-account) {
-  border: none;
-  box-shadow: none;
+  padding: 6px 16px;
+  border: 0;
   background: transparent;
+  pointer-events: none;
 }
-.pi-phone-view button.pi-phone-account {
-  position: relative;
-  display: inline-flex;
-  gap: 12px;
-  align-items: center;
-  height: 46px;
-  color: var(--pi-ink);
-  padding: 0;
-}
-.pi-phone-account strong { font-size: 26px; font-weight: 700; letter-spacing: -.5px; }
-.pi-phone-account .pi-source-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--pi-secondary);
-}
-.pi-source-label svg { display: block; width: 14px; height: 14px; }
-.pi-phone-account.pi-phone-host::after { display: none; }
-.pi-source-label::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  background: var(--pi-offline);
-  border-radius: 50%;
-}
-.is-connected .pi-source-label::before { background: var(--pi-ok); }
-.is-connecting .pi-source-label::before { background: var(--pi-secondary); }
-.pi-phone-view.is-home .pi-phone-header button.pi-write {
-  color: var(--pi-accent);
-  background: color-mix(in srgb, var(--pi-accent) 9%, transparent);
-  border-radius: 50%;
-}
-.pi-phone-view .pi-phone-header button:active { opacity: .64; }
 /* Fade the scrolling surface into the system status area without a toolbar edge. */
-.pi-phone-view :is(.pi-phone-today-header, .pi-phone-settings-header)::before {
+.pi-phone-view :is(.pi-phone-header, .pi-phone-today-header, .pi-phone-settings-header)::before {
   content: "";
   position: absolute;
   inset: calc(-1 * var(--pi-safe-top, 0px)) 0 -8px;
@@ -2983,6 +2946,17 @@ body.is-mobile.pi-phone-active .modal-container {
 .pi-phone-view button.pi-phone-round:active,
 .pi-phone-view button.pi-phone-identity:active { transform: scale(0.95); background: var(--pi-hover); }
 .pi-phone-view .pi-phone-round svg { width: 20px; height: 20px; }
+.pi-phone-account-disc {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #478992;
+  color: #fff;
+}
+.theme-dark .pi-phone-account-disc { background: #3b767f; }
+.pi-phone-view .pi-phone-account-disc svg { width: 17px; height: 17px; }
 .pi-phone-view button.pi-phone-identity {
   gap: 8px;
   width: auto;
@@ -3053,7 +3027,7 @@ body.is-mobile.pi-phone-active .modal-container {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 4px 16px 8px;
+  margin: 60px 18px 4px;
   padding: 10px 13px;
   border: 1px solid color-mix(in srgb, var(--pi-offline) 25%, transparent);
   border-radius: 14px;
@@ -3088,11 +3062,15 @@ body.is-mobile.pi-phone-active .modal-container {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  padding: var(--pi-phone-top-space, 66px) 22px 20px;
+  scroll-padding-top: var(--pi-phone-top-space, 66px);
   overscroll-behavior-y: contain;
 }
-.pi-phone-view .pi-phone-home-list {
-  padding: 0 18px calc(16px + var(--pi-bottom-gap));
-  scroll-padding-block: 8px calc(16px + var(--pi-bottom-gap));
+/* The search field and connection warning already occupy the area above their lists. */
+.pi-phone-connection[hidden] ~ .pi-phone-home .pi-phone-home-search[hidden] + .pi-phone-home-list:not(:has(> .pi-phone-welcome)),
+.pi-phone-connection[hidden] ~ .pi-phone-messages {
+  margin-top: calc(-1 * var(--pi-safe-top, 0px));
+  --pi-phone-top-space: calc(66px + var(--pi-safe-top, 0px));
 }
 .pi-phone-home-list[data-contact-short] {
   touch-action: pinch-zoom;
@@ -3118,7 +3096,7 @@ body.is-mobile.pi-phone-active .modal-container {
   }
 }
 .pi-phone-connection:not([hidden]) ~ :is(.pi-phone-home, .pi-phone-messages) {
-  padding-top: 8px;
+  --pi-phone-top-space: 8px;
 }
 
 .pi-today-card {
@@ -3188,21 +3166,21 @@ button.pi-today-item + button.pi-today-item {
 .pi-phone-home-search {
   display: flex;
   align-items: center;
-  flex: none;
   gap: 8px;
-  padding: 0 16px 6px;
+  flex-shrink: 0;
+  padding: var(--pi-phone-top-space, 64px) 16px 0;
 }
 .pi-phone-home-search button, .pi-phone-view .pi-show-chats {
-  color: var(--pi-accent);
+  flex: none;
+  height: 44px;
+  border: none;
   background: transparent;
   box-shadow: none;
-  height: 44px;
-  font-size: 15px;
-  padding-inline: 6px;
-  flex: none;
+  color: var(--pi-secondary);
 }
-.pi-phone-home-search input { flex: 1; min-width: 0; }
 .pi-phone-home-search input[type="search"] {
+  min-width: 0;
+  flex: 1;
   width: 100%;
   height: 42px;
   border: 0;
@@ -3352,41 +3330,6 @@ button.pi-today-item + button.pi-today-item {
   height: 52px;
   flex-basis: 52px;
 }
-.pi-phone-home .pi-phone-recent { gap: 0; }
-.pi-phone-home .pi-phone-recent > button[data-conversation-id] {
-  position: relative;
-  min-height: 78px;
-  gap: 13px;
-  border-radius: 12px;
-}
-.pi-phone-recent > [data-conversation-id] + [data-conversation-id]::before {
-  content: "";
-  position: absolute;
-  inset: 0 10px auto 69px;
-  height: 1px;
-  background: var(--pi-line);
-  transform: scaleY(.5);
-}
-.pi-chat-mark {
-  display: grid;
-  flex: 0 0 46px;
-  height: 46px;
-  place-items: center;
-  border-radius: 16px;
-  color: var(--pi-accent);
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-.pi-chat-mark[data-source="desktop"] { color: #6578bd; }
-.pi-chat-mark[data-source="weixin"] { color: #2c986a; }
-.pi-chat-mark svg { width: 23px; height: 23px; stroke-width: 1.8; }
-.pi-chat-author {
-  max-width: 36%;
-  flex-shrink: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pi-chat-author::after { content: " ·"; }
 /* Animate already-drawn avatars without ticking the SVG engine. */
 @media (prefers-reduced-motion: no-preference) {
   .pi-phone-home-list [data-contact-visible] > .pi-eb-svg {
@@ -3455,7 +3398,7 @@ button.pi-today-item + button.pi-today-item {
 }
 .pi-phone-home .pi-phone-contact-title strong { font-size: 16px; }
 .pi-phone-home .pi-phone-contact-title time { font-size: 12px; font-variant-numeric: tabular-nums; }
-.pi-phone-home .pi-phone-contact-preview { font-size: 14px; line-height: 1.5; }
+.pi-phone-home .pi-phone-contact-preview { font-size: 13px; }
 .pi-phone-contact-preview.is-running { color: var(--pi-running); font-weight: 500; }
 .pi-phone-live-dot {
   flex: 0 0 auto;
@@ -3475,8 +3418,8 @@ button.pi-today-item + button.pi-today-item {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  padding: 12px 16px 16px;
-  scroll-padding-top: 12px;
+  padding: var(--pi-phone-top-space, 64px) 16px 24px;
+  scroll-padding-top: var(--pi-phone-top-space, 64px);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -3718,9 +3661,22 @@ button.pi-today-item + button.pi-today-item {
   width: 100%;
   padding: 10px 16px;
 }
+.pi-phone-view .pi-phone-home-list:not(:has(> .pi-phone-welcome)) {
+  padding-bottom: calc(20px + var(--pi-bottom-gap));
+}
+.pi-phone-view .pi-composer-dock { padding-bottom: calc(10px + var(--pi-bottom-gap)); }
 .pi-phone-view .pi-composer-dock {
-  padding: 8px 14px calc(10px + var(--pi-bottom-gap));
-  background: var(--pi-canvas);
+  pointer-events: none;
+  background: transparent;
+}
+.pi-phone-view .pi-composer-dock > * { pointer-events: auto; }
+.pi-phone-view .pi-composer-dock::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -12px 0 0;
+  pointer-events: none;
+  background: var(--pi-bottom-fade);
 }
 .pi-phone-view .pi-chat-composer {
   position: relative;
@@ -3730,21 +3686,19 @@ button.pi-today-item + button.pi-today-item {
   padding: 4px 5px 4px 16px;
   border: 1px solid var(--pi-line);
   border-radius: 26px;
-  background: var(--pi-bubble);
-  box-shadow: none;
+  background: var(--pi-float-bg);
+  box-shadow: var(--pi-float-shadow);
 }
 .pi-phone-view .pi-composer-dock .pi-chat-composer { padding-left: 5px; }
 .pi-phone-view .pi-chat-composer:focus-within {
   background: var(--pi-canvas);
-  border-color: color-mix(in srgb, var(--pi-accent) 48%, transparent);
+  border-color: color-mix(in srgb, var(--pi-ink) 30%, transparent);
 }
 .pi-phone-view .pi-composer-line {
   display: flex;
   align-items: flex-end;
   gap: 6px;
 }
-.pi-phone-view .pi-composer-line > button.pi-send-button { margin-bottom: 3px; }
-.pi-phone-view .pi-composer-line > button.pi-send-button:enabled { background: var(--pi-accent); color: var(--pi-canvas); }
 .pi-phone-view .pi-composer-line textarea {
   field-sizing: content;
   box-sizing: border-box;
@@ -3756,7 +3710,7 @@ button.pi-today-item + button.pi-today-item {
   min-height: 38px;
   max-height: 120px;
   margin: 0;
-  padding: 10px 4px 10px 0;
+  padding: 8px 4px 8px 0;
   font-family: inherit;
   font-size: 16px;
   line-height: 22px;
@@ -4143,7 +4097,6 @@ button.pi-today-item + button.pi-today-item {
 @container (max-width: 350px) {
   .pi-phone-view .pi-phone-header { padding-inline: 12px; gap: 6px; }
   .pi-phone-home-list:not(:has(> .pi-phone-welcome)) { padding-inline: 18px; }
-
   .pi-phone-view .pi-phone-messages { padding-inline: 14px; }
 }
 

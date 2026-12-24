@@ -466,16 +466,22 @@ export class MobileChatView extends ItemView {
     this.header.hidden = this.homeMode && !this.plugin.client.credential && !this.plugin.client.description;
     if (this.header.hidden) return;
     if (this.homeMode) {
-      const account = this.header.createEl("button", {
-        cls: "pi-phone-account pi-phone-host",
-        attr: {type:"button", "aria-label":"聊天菜单与连接设置"},
-      });
-      account.createEl("strong", { text: this.directoryMode ? "助手" : "聊天" });
-      const source = account.createSpan({cls:"pi-source-label"});
-      source.createSpan({text:this.plugin.target === "cloud" ? "云端" : "电脑"});
-      setIcon(source.createSpan(), "chevron-down");
-      account.onclick = () => this.homeMenu();
-      iconButton(this.header, "square-pen", "开始新聊天", () => this.startChat(), "pi-phone-round pi-write");
+      const account = iconButton(
+        this.header,
+        "user-round",
+        "设置与连接",
+        () => this.homeMenu(),
+        "pi-phone-round pi-phone-account pi-phone-host",
+      );
+      const icon = account.firstElementChild;
+      if (icon) account.createSpan({ cls: "pi-phone-account-disc" }).append(icon);
+      iconButton(
+        this.header,
+        "plus",
+        "查找助手或开始新聊天",
+        () => this.startChat(),
+        "pi-phone-round",
+      );
       return;
     }
     iconButton(
@@ -2316,7 +2322,7 @@ export class MobileChatView extends ItemView {
       if (item === next) next = next.nextElementSibling;
       else rows.insertBefore(item, next);
     }
-    if (!chats) this.avatars.refresh(this.homeContacts, agents);
+    this.avatars.refresh(this.homeContacts, agents);
     this.contactMotion?.sync();
     this.controls();
   }
@@ -2376,11 +2382,7 @@ export class MobileChatView extends ItemView {
       attr: { type: "button", "aria-label": chat ? "打开对话 " + name : "与" + name + "聊天" },
     });
     button.dataset.agentId = agent.id;
-    if (chat && summary) {
-      const mark = button.createSpan({ cls:"pi-chat-mark", attr:{"aria-hidden":"true"} });
-      mark.dataset.source = summary.source;
-      setIcon(mark, summary.source === "weixin" ? "messages-square" : summary.source === "desktop" ? "monitor" : "message-circle");
-    } else this.avatars.render(button, agent);
+    this.avatars.render(button, agent);
     const body = button.createDiv({ cls: "pi-phone-contact-body" });
     const title = body.createDiv({ cls: "pi-phone-contact-title" });
     title.createEl("strong", { text: name });
@@ -2394,8 +2396,6 @@ export class MobileChatView extends ItemView {
       detail.addClass("is-running");
       detail.createSpan({ cls: "pi-phone-live-dot", attr: { "aria-hidden": "true" } });
     }
-    if (chat && this.homeAgents.size > 1 && !running)
-      detail.createSpan({cls:"pi-chat-author", text:agent.name});
     detail.createSpan({ text: preview });
     if (conversationId) {
       button.dataset.conversationId = conversationId;
@@ -2546,7 +2546,7 @@ export class MobileChatView extends ItemView {
     sheet.open();
   }
   private homeMenu() {
-    const sheet = new PhoneSheet(this.app, "Obot");
+    const sheet = new PhoneSheet(this.app, this.plugin.target === "cloud" ? "Obot · 云端" : "Obot · 电脑");
     sheet.action("settings", "设置与连接", () => this.openSettings());
     sheet.action("search", this.directoryMode ? "搜索助手" : "搜索聊天", () => {
       this.homeSearch.parentElement!.hidden = false;

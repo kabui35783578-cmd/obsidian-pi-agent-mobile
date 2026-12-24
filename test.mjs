@@ -153,6 +153,7 @@ test("both modes list individual chats and opens the tapped conversation instead
     insertBefore(child) { this.children.push(child); },
   });
   let opened;
+  const avatars = [];
   Object.assign(view, {
     app: {saveLocalStorage() {}, loadLocalStorage: () => second.id},
     plugin: {target: "cloud", localKey: key => key, client: {connected: true, description: {agents:[agent]}}},
@@ -160,12 +161,13 @@ test("both modes list individual chats and opens the tapped conversation instead
     homeRows: node(), homeEntries: new Map(), cachedContacts: [agent],
     summariesLoaded: true, summaries: [first, second, {...first, id:"hidden", archive:{}},
       {...second, id:"empty", messageCount:0}, {...second, id:"task", background:true}],
-    avatars: {render(){}, refresh(){}}, controls(){}, relativeTime: () => "今天",
+    avatars: {render(_, a){avatars.push(a.id);}, refresh(){}}, controls(){}, relativeTime: () => "今天",
     saveDraft(){}, renderInteractions(){}, input:{}, generation:0, setScreen(){},
     resizeInput(){}, timeline:{setText(){}}, openConversation: async id => {opened=id;},
   });
   view.renderHome();
   assert.deepEqual(view.homeRows.children.map(row => row.dataset.conversationId), ["b", "a"]);
+  assert.deepEqual(avatars, ["manager","manager"]);
   view.homeRows.children[1].click();
   assert.equal(opened, "a");
   view.homeRows = node();
@@ -444,7 +446,10 @@ test("paired cold start has a credential before view registration and never wait
 test("home has no stacked navigation or composer, both modes use the same chat list", async () => {
   assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections|pi-phone-nav|pi-phone-home-dock/);
   const css = await fs.readFile("src/mobile/mobile.css", "utf8");
-  assert.doesNotMatch(css, /pi-phone-nav|pi-phone-home-dock/);
+  assert.doesNotMatch(css, /pi-phone-nav|pi-phone-home-dock|pi-chat-mark|pi-source-label/);
+  assert.match(css, /--pi-user-bubble: #111111;/);
+  assert.match(css, /--pi-user-bubble: #ececec;/);
+  assert.match(css, /\.pi-phone-account-disc/);
   assert.match(css, /--native-toolbar-clearance/);
   assert.match(css, /--native-header-bottom/);
 });
