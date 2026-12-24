@@ -443,10 +443,14 @@ test("paired cold start has a credential before view registration and never wait
   await assert.rejects(plugin.onload(), error => error === registered);
 });
 
-test("home has no stacked navigation or composer, both modes use the same chat list", async () => {
-  assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections|pi-phone-nav|pi-phone-home-dock/);
+test("home retains the return button and composer without stacked navigation, both modes use the same chat list", async () => {
+  assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections|pi-phone-nav/);
   const css = await fs.readFile("src/mobile/mobile.css", "utf8");
-  assert.doesNotMatch(css, /pi-phone-nav|pi-phone-home-dock|pi-chat-mark|pi-source-label/);
+  assert.match(bundle, /pi-phone-return/);
+  const view = await fs.readFile("src/mobile/view.ts", "utf8");
+  assert.match(view, /this\.homeDock,\s*"pi-phone-obsidian",\s*"返回 Obsidian 笔记",\s*\(\) => void this\.plugin\.leaveChat\(\)/);
+  assert.match(css, /pi-phone-home-dock/);
+  assert.doesNotMatch(css, /pi-phone-nav|pi-chat-mark|pi-source-label/);
   assert.match(css, /--pi-user-bubble: #111111;/);
   assert.match(css, /--pi-user-bubble: #ececec;/);
   assert.match(css, /\.pi-phone-account-disc/);

@@ -4,6 +4,7 @@ import { safeRemoteMarkdown } from "./artifacts.ts";
 import { receiptOwner, receiptPositions } from "./collaboration-timeline.ts";
 import { delegationAnchor, isDelegationMessage } from "../shared/delegation.ts";
 import {
+  addIcon,
   ItemView,
   Notice,
   MarkdownRenderer,
@@ -183,6 +184,11 @@ export class MobileChatView extends ItemView {
   private homeEmpty?: HTMLElement;
   private homeSearch!: HTMLInputElement;
   private settingsTrigger?: HTMLElement;
+  private homeDock!: HTMLElement;
+  private homeInput!: HTMLTextAreaElement;
+  private homeSend!: HTMLButtonElement;
+  private homeSlash?: SlashMenu;
+  private submittingFromHome = false;
   private homeMode = true;
   private summaries: ConversationSummary[] = [];
   private summariesLoaded = false;
@@ -220,6 +226,10 @@ export class MobileChatView extends ItemView {
     return "messages-square";
   }
   async onOpen() {
+    addIcon(
+      "pi-phone-obsidian",
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5 6.8 6.4 4.5 14.3 10.5 21.5l7.2-2.4 1.8-8.1zM13.5 2.5 11 11l-6.5 3.3M11 11l6.7 8.1M11 11l8.5 0"/></svg>',
+    );
     this.closed = false;
     this.loadingHome = this.refreshPending = false;
     this.previousRunning = undefined;
@@ -277,6 +287,41 @@ export class MobileChatView extends ItemView {
       if (this.pendingHomeRender) this.renderHome();
       if (this.pendingRecentPrefetch) this.prefetchRecent(this.summaries);
     });
+    this.homeDock = this.home.createDiv({ cls: "pi-phone-home-dock" });
+    iconButton(
+      this.homeDock,
+      "pi-phone-obsidian",
+      "返回 Obsidian 笔记",
+      () => void this.plugin.leaveChat(),
+      "pi-phone-round pi-phone-return",
+    );
+    const homeComposer = this.homeDock.createDiv({
+      cls: "pi-chat-composer",
+    });
+    const homeLine = homeComposer.createDiv({ cls: "pi-composer-line" });
+    this.homeInput = homeLine.createEl("textarea", {
+      attr: {
+        rows: "1",
+        placeholder: "给助手发送消息",
+        "aria-label": "给常用助手发送消息",
+      },
+    });
+    this.homeInput.addEventListener("input", () => {
+      this.resizeHomeInput();
+      this.updateHomeSend(Boolean(this.plugin.client.description?.agents?.length));
+    });
+    this.homeSend = iconButton(
+      homeLine,
+      "arrow-up",
+      "发送给常用助手",
+      () => void this.sendFromHome(),
+      "pi-send-button",
+    );
+    if (this.homeSlash) this.removeChild(this.homeSlash);
+    this.homeSlash = this.addChild(new SlashMenu(homeComposer, this.homeInput, (text) => {
+      this.homeInput.value = text;
+      void this.sendFromHome();
+    }));
     this.timeline = el.createDiv({
       cls: "pi-chat-messages pi-phone-messages",
       attr: { "aria-label": "助手聊天" },
@@ -393,6 +438,7 @@ export class MobileChatView extends ItemView {
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
+    this.homeSlash?.close();
     this.closeSettings();
     this.markdownCache.clear();
     this.clearStreamNodes();
@@ -527,6 +573,11 @@ export class MobileChatView extends ItemView {
       Boolean(conversation && this.activeInteractions(conversation.id).length > 0),
     );
   }
+  private updateHomeSend(hasAgent: boolean) {
+    const disabled = !this.plugin.client.connected || this.sending || this.submittingFromHome ||
+      !hasAgent || !this.homeInput.value.trim();
+    if (disabled !== this.homeSend.disabled) this.homeSend.disabled = disabled;
+  }
   private updateSendButton() {
     const client = this.plugin.client;
     const running = this.conversation?.status === "running";
@@ -582,6 +633,22 @@ export class MobileChatView extends ItemView {
     this.input.placeholder = this.conversation?.archive
       ? "已归档，点助手名开始新聊天"
       : "问问" + (this.agent?.name ?? "助手") + "…";
+    if (this.homeDock)
+      this.homeDock.hidden = (!client.credential && !client.description) || !this.homeMode;
+    if (this.homeInput && this.homeSend) {
+      const agent = this.composerAgent();
+      const homePlaceholder = agent
+        ? "问问" + agent.name + "…"
+        : client.isConnecting ? "问问助手…" : "连接后即可发送";
+      if (this.homeInput.placeholder !== homePlaceholder)
+        this.homeInput.placeholder = homePlaceholder;
+      this.homeInput.disabled = this.submittingFromHome;
+      this.updateHomeSend(Boolean(agent && client.description));
+      this.homeSend.setAttribute(
+        "aria-label",
+        agent ? "发送给" + agent.name : "发送",
+      );
+    }
     const attachmentName = this.imageAttachment?.name ?? this.attachment?.path ?? "";
     if (this.shownAttachment === attachmentName) return;
     this.shownAttachment = attachmentName;
@@ -645,6 +712,7 @@ export class MobileChatView extends ItemView {
     const selection = ++this.fileSelectionVersion;
     const generation = this.generation;
     const wasHome = this.homeMode;
+    const homeText = wasHome ? this.homeInput.value : "";
     try {
       const value = await readPhoneFile(file);
       if (value.kind === "text" && value.text.endsWith("[附件内容过长，已截断；不能将片段当作完整文件。]"))
@@ -657,6 +725,12 @@ export class MobileChatView extends ItemView {
         if (!agent || !this.plugin.client.connected) throw Error("请先连接电脑并选择助手");
         await this.selectAgent(agent);
         if (selection !== this.fileSelectionVersion || !this.conversation || this.homeMode || this.agent?.id !== agent.id) return;
+        if (homeText && this.homeInput.value === homeText) {
+          this.input.value = [this.input.value, homeText].filter(Boolean).join("\n");
+          this.homeInput.value = "";
+          this.resizeHomeInput();
+          this.resizeInput();
+        }
       }
       if (!this.conversation) throw Error("请先打开聊天");
       this.attachment = value.kind === "text" ? { path: value.name, text: value.text, local: true } : undefined;
@@ -716,6 +790,7 @@ export class MobileChatView extends ItemView {
   }
   async openConversation(id: string) {
     this.slashMenu?.close();
+    this.homeSlash?.close();
     this.saveDraft();
     this.imageAttachment = undefined;
     const generation = ++this.generation;
@@ -2065,6 +2140,7 @@ export class MobileChatView extends ItemView {
   }
   private setScreen(home: boolean) {
     this.slashMenu?.close();
+    this.homeSlash?.close();
     if(home)for(const view of this.delegationViews.values())view.closeDetail(true);
     this.homeMode = home;
     if (!home) {
@@ -2119,6 +2195,7 @@ export class MobileChatView extends ItemView {
     }
     if (this.contentEl.querySelector(".pi-slash-menu:not([hidden])")) {
       this.slashMenu?.close();
+      this.homeSlash?.close();
       return;
     }
     if (!this.homeMode) {
@@ -2416,6 +2493,36 @@ export class MobileChatView extends ItemView {
   private composerAgent() {
     const agents = (this.plugin.client.description?.agents ?? this.cachedContacts) as AgentRecord[];
     return this.pinnedAgents(agents)[0] ?? agents.find((agent) => agent.role === "manager") ?? agents[0];
+  }
+  private resizeHomeInput() {
+    if (this.nativeSizing || !this.homeInput) return;
+    this.homeInput.style.height = "auto";
+    this.homeInput.style.height =
+      Math.min(120, Math.max(38, this.homeInput.scrollHeight)) + "px";
+  }
+  private async sendFromHome() {
+    const text = this.homeInput.value.trim();
+    const agent = this.composerAgent();
+    if (!text || !agent || !this.plugin.client.description || this.sending || this.submittingFromHome || !this.plugin.client.connected) return;
+    this.submittingFromHome = true;
+    this.homeSlash?.close();
+    this.controls();
+    try {
+      await this.selectAgent(agent);
+      const conversation = this.conversation;
+      if (this.closed || this.homeMode || !conversation || conversation.agentId !== agent.id) return;
+      const existingDraft = this.input.value.trim();
+      this.input.value = [this.input.value, text].filter(Boolean).join("\n");
+      this.saveDraft();
+      this.homeInput.value = "";
+      this.resizeInput();
+      if (!existingDraft && !conversation.archive && conversation.status !== "running" && !this.outbox())
+        await this.sendOrStop();
+    } finally {
+      this.submittingFromHome = false;
+      this.resizeHomeInput();
+      this.controls();
+    }
   }
   private pinnedAgents(agents: AgentRecord[]) {
     const stored = this.app.loadLocalStorage(

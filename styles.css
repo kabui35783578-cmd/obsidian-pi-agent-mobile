@@ -3163,6 +3163,20 @@ button.pi-today-item + button.pi-today-item {
 .pi-ledger-row.is-total .pi-ledger-amt {
   color: var(--pi-ink);
 }
+.pi-phone-home-dock {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 10px 24px calc(10px + var(--pi-bottom-gap));
+}
+.pi-phone-view button.pi-phone-return {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+}
 .pi-phone-home-search {
   display: flex;
   align-items: center;
@@ -3665,12 +3679,12 @@ button.pi-today-item + button.pi-today-item {
   padding-bottom: calc(20px + var(--pi-bottom-gap));
 }
 .pi-phone-view .pi-composer-dock { padding-bottom: calc(10px + var(--pi-bottom-gap)); }
-.pi-phone-view .pi-composer-dock {
+.pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock) {
   pointer-events: none;
   background: transparent;
 }
-.pi-phone-view .pi-composer-dock > * { pointer-events: auto; }
-.pi-phone-view .pi-composer-dock::before {
+.pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock) > * { pointer-events: auto; }
+.pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock)::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -5526,3 +5540,7 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 .pi-phone-artifact-slide { padding: 14px; border: 1px solid var(--pi-line); border-radius: 12px; }
 .pi-phone-artifact-base-view { padding-block: 10px; border-bottom: 1px solid var(--pi-line); }
 .pi-phone-artifact-markdown { max-width: 70ch; margin-inline: auto; }
+
+@media (max-width: 380px) {
+  .pi-phone-home-dock { padding-inline: 12px; }
+}
