@@ -3051,6 +3051,7 @@ body.is-mobile.pi-phone-active .modal-container {
 }
 .pi-phone-view:has(.pi-phone-header[hidden]) .pi-phone-connection { margin-top: 10px; }
 .pi-phone-view .pi-phone-home {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -3164,7 +3165,8 @@ button.pi-today-item + button.pi-today-item {
   color: var(--pi-ink);
 }
 .pi-phone-home-dock {
-  position: relative;
+  position: absolute;
+  inset: auto 0 0;
   z-index: 2;
   display: flex;
   align-items: flex-end;
@@ -3676,7 +3678,8 @@ button.pi-today-item + button.pi-today-item {
   padding: 10px 16px;
 }
 .pi-phone-view .pi-phone-home-list:not(:has(> .pi-phone-welcome)) {
-  padding-bottom: calc(20px + var(--pi-bottom-gap));
+  padding-bottom: calc(var(--pi-dock-height, calc(68px + var(--pi-bottom-gap))) + 10px);
+  scroll-padding-bottom: calc(var(--pi-dock-height, calc(68px + var(--pi-bottom-gap))) + 10px);
 }
 .pi-phone-view .pi-composer-dock { padding-bottom: calc(10px + var(--pi-bottom-gap)); }
 .pi-phone-view :is(.pi-composer-dock, .pi-phone-home-dock) {
@@ -5544,3 +5547,18 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 @media (max-width: 380px) {
   .pi-phone-home-dock { padding-inline: 12px; }
 }
+
+/* On the home screen only, share the native button row. Leave the trailing
+   44px control and its margins untouched, including in landscape. */
+body.is-mobile.is-phone.has-native-chrome.pi-phone-active
+  .workspace-leaf-content[data-type="pi-agent-mobile-chat"]:has(.pi-phone-view.is-home:not(.is-settings, .is-today-open) .pi-phone-header:not([hidden])) {
+  padding-top: max(var(--pi-system-top), calc(var(--native-header-bottom, 0px) - 56px)) !important;
+}
+body.is-mobile.is-phone.has-native-chrome.pi-phone-active
+  .pi-phone-view.is-home:not(.is-settings, .is-today-open) .pi-phone-header {
+  height: 44px;
+  min-height: 44px;
+  padding-block: 0;
+  padding-right: 72px;
+}
+.pi-phone-view .pi-phone-home-dock::before { content: none; }

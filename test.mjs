@@ -136,7 +136,7 @@ async function createMobileView() {
   return Object.create(module.exports.MobileChatView.prototype);
 }
 
-test("both modes list individual chats and opens the tapped conversation instead of the last selection", async () => {
+test("cloud groups by local day and desktop by agent while search opens exact chats", async () => {
   const view = await createMobileView();
   const agent = { id: "manager", name: "总管", role: "manager", scope: "", description: "" };
   const chat = (id, title, preview, date) => ({
@@ -166,7 +166,7 @@ test("both modes list individual chats and opens the tapped conversation instead
     resizeInput(){}, timeline:{setText(){}}, openConversation: async id => {opened=id;},
   });
   view.renderHome();
-  assert.deepEqual(view.homeRows.children.map(row => row.dataset.conversationId), ["b", "a"]);
+  assert.deepEqual(view.homeRows.children.map(row => row.dataset.group), [second,first].map(c=>"day:"+new Date(c.updatedAt).toDateString()));
   assert.deepEqual(avatars, ["manager","manager"]);
   view.homeRows.children[1].click();
   assert.equal(opened, "a");
@@ -183,12 +183,17 @@ test("both modes list individual chats and opens the tapped conversation instead
   view.homeSearch.value = "";
   view.plugin.target = "desktop";
   view.renderHome();
-  assert.deepEqual(view.homeRows.children.map(row => row.dataset.conversationId), ["b", "a"]);
+  assert.deepEqual(view.homeRows.children.map(row => row.dataset.group), ["agent:manager"]);
+  assert.deepEqual(Array.from(view.homeGroups.get("agent:manager"), c=>c.id), ["b","a"]);
+  view.plugin.target = "cloud";
   view.homeRows = node();
   view.visibleChats = 40;
   view.summaries = Array.from({length:1500}, (_, i) => ({...first, id:String(i)}));
   view.renderHome();
-  assert.equal(view.homeEntries.size, 40);
+  assert.equal(view.homeEntries.size, 1);
+  assert.equal([...view.homeGroups.values()][0].length, 1500);
+  assert.equal(view.dayLabel(new Date(2025,11,31), new Date(2026,0,1)), "昨天");
+  assert.equal(view.dayLabel(new Date(2026,0,1), new Date(2026,0,1)), "今天");
   view.homeRows = node();
   view.summaries = view.summaries.map((row,i) => i === 1499 ? {...row,preview:"远端结果"} : row);
   view.homeSearch.value = "远端结果";
@@ -443,13 +448,15 @@ test("paired cold start has a credential before view registration and never wait
   await assert.rejects(plugin.onload(), error => error === registered);
 });
 
-test("home retains the return button and composer without stacked navigation, both modes use the same chat list", async () => {
+test("home retains the return button and composer without stacked navigation, both modes use the same layout", async () => {
   assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections|pi-phone-nav/);
   const css = await fs.readFile("src/mobile/mobile.css", "utf8");
   assert.match(bundle, /pi-phone-return/);
   const view = await fs.readFile("src/mobile/view.ts", "utf8");
   assert.match(view, /this\.homeDock,\s*"pi-phone-obsidian",\s*"返回 Obsidian 笔记",\s*\(\) => void this\.plugin\.leaveChat\(\)/);
-  assert.match(css, /pi-phone-home-dock/);
+  assert.match(css, /\.pi-phone-home-dock \{\s*position: absolute;/);
+  assert.match(css, /--pi-dock-height/);
+  assert.match(css, /padding-right: 72px/);
   assert.doesNotMatch(css, /pi-phone-nav|pi-chat-mark|pi-source-label/);
   assert.match(css, /--pi-user-bubble: #111111;/);
   assert.match(css, /--pi-user-bubble: #ececec;/);

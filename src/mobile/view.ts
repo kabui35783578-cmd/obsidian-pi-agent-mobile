@@ -141,6 +141,7 @@ export class MobileChatView extends ItemView {
   private streamFrame?: number;
   private lastStreamPaint = 0;
   private searchFrame?: number;
+  private dockResize?: ResizeObserver;
   private timelineResize?: ResizeObserver;
   private lastChecklist?: RunProgress["checklist"];
   private nativeSizing = false;
@@ -346,6 +347,11 @@ export class MobileChatView extends ItemView {
     // Keep the last message visible across keyboard and multiline composer changes.
     const Observer = el.ownerDocument.defaultView?.ResizeObserver;
     if (Observer) {
+      this.dockResize = new Observer(() => {
+        const height = this.homeDock.offsetHeight;
+        if (height) this.home.style.setProperty("--pi-dock-height", height + "px");
+      });
+      this.dockResize.observe(this.homeDock);
       let lastHeight = 0;
       this.timelineResize = new Observer(() => {
         const height = this.timeline.clientHeight;
@@ -421,6 +427,7 @@ export class MobileChatView extends ItemView {
     await this.showHome();
   }
   async onClose() {
+    this.dockResize?.disconnect();
     this.timelineResize?.disconnect();
     if (this.searchFrame !== undefined) this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.searchFrame);
     this.searchFrame = undefined;
@@ -1593,14 +1600,6 @@ export class MobileChatView extends ItemView {
       date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
     ).trim();
   }
-  private dayLabel(date: Date) {
-    const now = new Date();
-    if (date.toDateString() === now.toDateString()) return "今天";
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    if (date.toDateString() === yesterday.toDateString()) return "昨天";
-    return date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-  }
   private messageStamp(date: Date) {
     const day = this.dayLabel(date);
     if (day === "昨天") return day;
@@ -2249,7 +2248,7 @@ export class MobileChatView extends ItemView {
       this.homeFailure = "";
       if (changed) this.summaries = list;
       this.summariesLoaded = true;
-      if (this.homeMode && changed) this.renderHomeWhenStill();
+      if (this.homeMode && (changed || (this.homeDay && this.homeDay !== new Date().toDateString()))) this.renderHomeWhenStill();
       if (changed && this.homeMode && !this.settings && !this.today?.isOpen) this.prefetchRecent(list);
     } catch (error) {
       if (!this.closed && revision === this.homeRevision && this.homeMode) {
@@ -2285,6 +2284,50 @@ export class MobileChatView extends ItemView {
     if (this.settings || this.contactMotion?.scrolling) this.pendingHomeRender = true;
     else this.renderHome();
   }
+  private homeGroups = new Map<string, ConversationSummary[]>();
+  private homeDay = "";
+  private dayLabel(date: Date, today = new Date()) {
+    if (isNaN(date.getTime())) return "日期未知";
+    if (date.toDateString() === today.toDateString()) return "今天";
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    if (date.toDateString() === yesterday.toDateString()) return "昨天";
+    return (date.getFullYear() === today.getFullYear() ? "" : date.getFullYear() + "年") +
+      (date.getMonth() + 1) + "月" + date.getDate() + "日";
+  }
+  private openGroup(key: string, title: string) {
+    const items = this.homeGroups.get(key);
+    if (!items?.length) return;
+    const open = (item: ConversationSummary) => {
+      const agent = this.homeAgents.get(item.agentId);
+      if (agent) void this.selectAgent(agent, false, item.id);
+    };
+    if (items.length === 1) return open(items[0]!);
+    const modal = new PhoneSheet(this.app, title);
+    modal.modalEl.addClass("pi-phone-picker");
+    modal.contentEl.addClass("pi-phone-contacts");
+    const list = modal.contentEl.createDiv({ cls: "pi-phone-picker-list" });
+    let offset = 0;
+    const append = () => {
+      for (const item of items.slice(offset, offset + 40)) {
+        const row = list.createEl("button", { cls: "pi-phone-contact" });
+        const body = row.createDiv({ cls: "pi-phone-contact-body" });
+        const time = new Date(item.updatedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+        body.createEl("strong", { cls: "pi-phone-picker-name", text: item.title || "未命名对话" });
+        body.createDiv({ cls: "pi-phone-contact-preview", text:
+          (this.plugin.target === "cloud" ? time : this.relativeTime(item.updatedAt)) +
+          " · " + (item.preview || sourceName(item.source)) });
+        row.onclick = () => { modal.close(); open(item); };
+      }
+      offset += 40;
+      if (offset < items.length) {
+        const more = list.createEl("button", { cls: "pi-show-chats", text: "显示更多聊天" });
+        more.onclick = () => { more.remove(); append(); };
+      }
+    };
+    append();
+    modal.open();
+  }
   private renderHome() {
     if (!this.homeList) return;
     this.pendingHomeRender = false;
@@ -2317,14 +2360,18 @@ export class MobileChatView extends ItemView {
     }
     this.homeAgents = new Map(agents.map(agent => [agent.id, agent]));
     const chats = !this.directoryMode;
-    this.homeRows.setAttribute("aria-label", chats ? "最近聊天" : "通讯录");
+    const cloud = this.plugin.target === "cloud";
+    const now = new Date();
+    this.homeDay = now.toDateString();
+    this.homeGroups = new Map();
+    this.homeRows.setAttribute("aria-label", !chats ? "通讯录" : query ? "搜索结果" : cloud ? "按天查看聊天" : "按助手查看聊天");
     this.homePinned = chats ? [] : this.pinnedAgents(agents);
     const featured = query ? [] : this.homePinned;
     const featuredIds = new Set(featured.map(agent => agent.id));
     this.updatePins(featured, latest);
     const rows = this.homeRows;
     const items: HTMLElement[] = [];
-    const entries: { id: string; agent: AgentRecord; summary?: ConversationSummary }[] = [];
+    const entries: { id: string; agent: AgentRecord; summary?: ConversationSummary; label?: string }[] = [];
     let more = false;
     if (chats) {
       for (const summary of this.orderedChats()) {
@@ -2332,8 +2379,26 @@ export class MobileChatView extends ItemView {
             !summary.preview?.toLocaleLowerCase().includes(query)) continue;
         const agent = this.homeAgents.get(summary.agentId);
         if (!agent) continue;
+        if (!query) {
+          const date = new Date(summary.updatedAt);
+          const id = cloud ? "day:" + date.toDateString() : "agent:" + agent.id;
+          const group = this.homeGroups.get(id);
+          if (group) { group.push(summary); continue; }
+          if (entries.length >= this.visibleChats) { more = true; continue; }
+          this.homeGroups.set(id, [summary]);
+          entries.push({id, agent, summary, label: cloud ? this.dayLabel(date, now) : agent.name});
+          continue;
+        }
         if (entries.length >= this.visibleChats) { more = true; break; }
         entries.push({ id: summary.id, agent, summary });
+      }
+      if (!cloud && !query && client.description) {
+        for (const agent of agents) {
+          const id = "agent:" + agent.id;
+          if (this.homeGroups.has(id)) continue;
+          if (entries.length >= this.visibleChats) { more = true; break; }
+          entries.push({id, agent});
+        }
       }
     } else {
       const matches = agents.filter(
@@ -2358,15 +2423,16 @@ export class MobileChatView extends ItemView {
       if (!visible.has(id)) this.homeEntries.delete(id);
     }
     const day = new Date().toDateString();
-    for (const {id, agent, summary} of entries) {
+    for (const {id, agent, summary, label} of entries) {
+      const count = this.homeGroups.get(id)?.length ?? 0;
       const key = JSON.stringify([
         Boolean(client.description), agent.name, agent.description, formatAgentScope(agent), summary?.preview, summary?.status,
-        summary?.updatedAt, summary && day, chats && summary?.title, agent.id, summary?.source,
+        summary?.updatedAt, summary && day, chats && summary?.title, agent.id, summary?.source, label, count, summary?.id,
       ]);
       const previous = this.homeEntries.get(id);
       const entry = previous?.key === key
         ? previous
-        : { key, button: this.renderContact(rows, agent, summary, chats) };
+        : { key, button: this.renderContact(rows, agent, summary, chats && !!summary, label ? {id, label, count} : undefined) };
       this.homeEntries.set(id, entry);
       items.push(entry.button);
     }
@@ -2442,9 +2508,10 @@ export class MobileChatView extends ItemView {
     agent: AgentRecord,
     summary: ConversationSummary | undefined,
     chat = false,
+    group?: { id: string; label: string; count: number },
   ) {
     const conversationId = chat ? summary?.id : undefined;
-    const name = chat ? summary?.title?.trim() || "未命名对话" : agent.name;
+    const name = group?.label ?? (chat ? summary?.title?.trim() || "未命名对话" : agent.name);
     const brief = summary
       ? describePreview(summary.preview, summary.status === "running")
       : undefined;
@@ -2465,7 +2532,9 @@ export class MobileChatView extends ItemView {
     title.createEl("strong", { text: name });
     if (summary)
       title.createEl("time", {
-        text: this.relativeTime(summary.updatedAt),
+        text: group && this.plugin.target === "cloud"
+          ? new Date(summary.updatedAt).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"})
+          : this.relativeTime(summary.updatedAt),
         attr: { datetime: summary.updatedAt },
       });
     const detail = body.createDiv({ cls: "pi-phone-contact-preview" });
@@ -2473,8 +2542,11 @@ export class MobileChatView extends ItemView {
       detail.addClass("is-running");
       detail.createSpan({ cls: "pi-phone-live-dot", attr: { "aria-hidden": "true" } });
     }
-    detail.createSpan({ text: preview });
-    if (conversationId) {
+    detail.createSpan({ text: (group && group.count > 1 ? group.count + " 段对话 · " : "") + preview });
+    if (group) {
+      button.dataset.group = group.id;
+      button.addEventListener("click", () => this.openGroup(group.id, name));
+    } else if (conversationId) {
       button.dataset.conversationId = conversationId;
       button.addEventListener("click", () => void this.selectAgent(agent, false, conversationId));
     } else this.bindContact(button, agent.id);
