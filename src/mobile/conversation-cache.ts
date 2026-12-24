@@ -12,6 +12,7 @@ export class ConversationCache {
     this.fetch = fetch;
     this.max = max;
   }
+  has(id: string) { return this.values.has(id); }
   get(id: string) {
     const value = this.values.get(id);
     return value ? structuredClone(value.conversation) : undefined;

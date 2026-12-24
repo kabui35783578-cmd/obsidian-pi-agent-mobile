@@ -184,14 +184,16 @@ test("cloud groups by local day and desktop by agent while search opens exact ch
   view.plugin.target = "desktop";
   view.renderHome();
   assert.deepEqual(view.homeRows.children.map(row => row.dataset.group), ["agent:manager"]);
-  assert.deepEqual(Array.from(view.homeGroups.get("agent:manager"), c=>c.id), ["b","a"]);
+  view.homeRows.children[0].click();
+  assert.equal(opened, "b");
   view.plugin.target = "cloud";
   view.homeRows = node();
   view.visibleChats = 40;
   view.summaries = Array.from({length:1500}, (_, i) => ({...first, id:String(i)}));
   view.renderHome();
   assert.equal(view.homeEntries.size, 1);
-  assert.equal([...view.homeGroups.values()][0].length, 1500);
+  view.homeRows.children[0].click();
+  assert.equal(opened, "0");
   assert.equal(view.dayLabel(new Date(2025,11,31), new Date(2026,0,1)), "昨天");
   assert.equal(view.dayLabel(new Date(2026,0,1), new Date(2026,0,1)), "今天");
   view.homeRows = node();
@@ -477,4 +479,28 @@ test("home merges overlapping requests and avoids repeated renders on unchanged 
   assert.deepEqual([calls,queued,renders,warms],[1,1,1,1]);
   await view.refreshHome();
   assert.deepEqual([calls,queued,renders,warms],[2,1,1,1]);
+});
+
+test("warm conversations skip the intermediate loading screen and keep the tapped ID", async () => {
+  const view = await createMobileView();
+  let opened;
+  Object.assign(view, {
+    plugin: {client:{connected:true,description:{}}},
+    conversationCache:{has: id => id === "warm"},
+    openConversation: id => { opened = id; },
+    setScreen(){assert.fail("intermediate screen");},
+  });
+  await view.selectAgent({id:"a"}, false, "warm");
+  assert.equal(opened, "warm");
+});
+test("current home assistant follows selection and falls back to manager", async () => {
+  const view = await createMobileView();
+  const agents = [{id:"a"}, {id:"m", role:"manager"}];
+  Object.assign(view, {
+    app:{loadLocalStorage(){return "missing";}, saveLocalStorage(){}},
+    plugin: {localKey:k=>k,client:{description:{agents}}},
+  });
+  assert.equal(view.composerAgent().id,"m");
+  view.selectHomeAgent("a");
+  assert.equal(view.composerAgent().id,"a");
 });

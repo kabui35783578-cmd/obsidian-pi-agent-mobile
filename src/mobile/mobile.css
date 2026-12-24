@@ -2819,17 +2819,61 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   .pi-phone-home-dock { padding-inline: 12px; }
 }
 
-/* On the home screen only, share the native button row. Leave the trailing
+/* Share the native button row on home and chat screens. Leave the trailing
    44px control and its margins untouched, including in landscape. */
 body.is-mobile.is-phone.has-native-chrome.pi-phone-active
-  .workspace-leaf-content[data-type="pi-agent-mobile-chat"]:has(.pi-phone-view.is-home:not(.is-settings, .is-today-open) .pi-phone-header:not([hidden])) {
+  .workspace-leaf-content[data-type="pi-agent-mobile-chat"]:has(.pi-phone-view:not(.is-settings, .is-today-open) .pi-phone-header:not([hidden])) {
   padding-top: max(var(--pi-system-top), calc(var(--native-header-bottom, 0px) - 56px)) !important;
 }
 body.is-mobile.is-phone.has-native-chrome.pi-phone-active
-  .pi-phone-view.is-home:not(.is-settings, .is-today-open) .pi-phone-header {
+  .pi-phone-view:not(.is-settings, .is-today-open) .pi-phone-header {
   height: 44px;
   min-height: 44px;
   padding-block: 0;
   padding-right: 72px;
 }
 .pi-phone-view .pi-phone-home-dock::before { content: none; }
+
+body.is-mobile.is-phone.has-native-chrome.pi-phone-active
+  .pi-phone-view .pi-phone-connection[hidden] ~ .pi-phone-messages {
+  margin-top: 52px;
+  --pi-phone-top-space: 6px;
+}
+.pi-phone-view button.pi-home-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto 16px;
+  padding: 4px 12px 10px;
+  color: var(--pi-ink);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  font-size: 18px;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.pi-phone-view .pi-home-hero > .pi-agent-avatar {
+  width: clamp(72px, 11vh, 94px);
+  height: clamp(72px, 11vh, 94px);
+  flex: none;
+}
+.pi-phone-view .pi-home-hero > span:last-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pi-phone-view .pi-composer-line textarea,
+.pi-phone-view button.pi-phone-contact { touch-action: manipulation; }
+.pi-phone-view:focus-within :is(.pi-phone-round, .pi-phone-identity, .pi-chat-composer) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: var(--pi-pill);
+}
+.pi-phone-view:has(textarea:focus) .pi-phone-home-list [data-contact-visible] :is(.pi-eb-svg, .pi-phone-contact-eye) {
+  animation-play-state: paused;
+}
