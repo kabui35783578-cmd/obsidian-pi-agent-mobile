@@ -2787,6 +2787,23 @@ body.is-mobile.pi-phone-active .pi-phone-view {
   margin: 0 !important;
   height: 100%;
 }
+/* The native phone controls sit outside the web view. Keep the whole leaf
+   inside their bounds, including settings, Tasks and the focused composer.
+   Host insets are measured from the screen edges and include the safe area. */
+body.is-mobile.is-phone.has-native-chrome.pi-phone-active
+  .workspace-leaf-content[data-type="pi-agent-mobile-chat"] {
+  --pi-system-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --pi-system-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  padding-top: max(calc(var(--pi-system-top) + 52px), var(--native-header-bottom, 0px)) !important;
+  padding-bottom: max(0px, calc(max(var(--native-toolbar-clearance, 76px),
+    var(--pi-system-bottom) + 56px) - var(--keyboard-height, 0px))) !important;
+}
+body.is-mobile.is-phone.has-native-chrome.pi-phone-active
+  .workspace-leaf-content[data-type="pi-agent-mobile-chat"] .pi-phone-view {
+  --pi-safe-top: 0px;
+  --pi-safe-bottom: 0px;
+}
 body.is-mobile.pi-phone-active .modal-container {
   touch-action: pan-y pinch-zoom;
 }
@@ -3331,7 +3348,7 @@ button.pi-today-item + button.pi-today-item {
     animation-delay: var(--pi-phone-contact-motion-delay, 0s);
   }
   .pi-phone-home-list[data-contact-scrolling] [data-contact-visible] :is(.pi-eb-svg, .pi-phone-contact-eye),
-  .pi-phone-view:is(.is-settings, .is-today-open, .is-make-open) .pi-phone-home-list [data-contact-visible] :is(.pi-eb-svg, .pi-phone-contact-eye) {
+  .pi-phone-view:is(.is-settings, .is-today-open) .pi-phone-home-list [data-contact-visible] :is(.pi-eb-svg, .pi-phone-contact-eye) {
     animation-play-state: paused;
   }
 }
@@ -4632,11 +4649,11 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   position: relative;
   z-index: 7;
   box-sizing: border-box;
-  width: min(84%, 380px);
+  width: min(68%, 280px);
   height: var(--pi-nav-height);
   margin: 0 0 var(--pi-nav-gap);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   padding: 4px;
   border: 1px solid var(--pi-line);
   border-radius: 999px;
@@ -4673,12 +4690,11 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   content: "";
   position: absolute;
   inset: 4px auto 4px 4px;
-  width: calc((100% - 8px) / 3);
+  width: calc((100% - 8px) / 2);
   border-radius: 999px;
   background: var(--pi-hover);
   pointer-events: none;
 }
-.pi-phone-view.is-make-open .pi-phone-nav::before { transform: translateX(200%); }
 .pi-phone-view.is-today-open .pi-phone-nav::before { transform: translateX(100%); }
 .pi-phone-view .pi-phone-nav button:is([aria-current], :active) {
   background: transparent;
@@ -4716,8 +4732,8 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 @media (prefers-reduced-motion: reduce) {
   .pi-phone-view .pi-phone-nav button { transition: none; }
 }
-.pi-phone-view:not(.is-today-open, .is-make-open):has(textarea:focus) { --pi-nav-space: 0px; }
-.pi-phone-view:not(.is-today-open, .is-make-open):has(textarea:focus) .pi-phone-nav { display: none; }
+.pi-phone-view:not(.is-today-open):has(textarea:focus) { --pi-nav-space: 0px; }
+.pi-phone-view:not(.is-today-open):has(textarea:focus) .pi-phone-nav { display: none; }
 .pi-phone-today-icon,
 .pi-phone-today-check { display: grid; flex: none; color: var(--pi-secondary); }
 .pi-phone-today-icon svg,
@@ -4743,7 +4759,6 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
   --pi-today-task-bg: #ffd4791f;
   --pi-today-task-line: #ffd47940;
 }
-.pi-phone-view.is-make-open > :not(.pi-phone-connections, .pi-phone-nav),
 .pi-phone-view.is-today-open > :not(.pi-phone-today-screen, .pi-phone-nav) { visibility: hidden; }
 .pi-phone-today-screen::after {
   content: "";
@@ -5598,76 +5613,3 @@ body.is-mobile.pi-phone-active .pi-phone-view .pi-collaboration-inline { inset: 
 .pi-phone-artifact-slide { padding: 14px; border: 1px solid var(--pi-line); border-radius: 12px; }
 .pi-phone-artifact-base-view { padding-block: 10px; border-bottom: 1px solid var(--pi-line); }
 .pi-phone-artifact-markdown { max-width: 70ch; margin-inline: auto; }
-
-/* Make uses the same floating controls and scroll insets as Tasks. */
-.pi-phone-connections .pi-phone-today-body { padding-inline: 18px; }
-.pi-phone-connections .pi-phone-today-header h1 { padding-inline: 16px; white-space: nowrap; }
-.pi-phone-connections .pi-connect-card {
-  background: var(--pi-pill);
-  border: 1px solid var(--pi-line);
-  border-radius: 22px;
-  padding: 16px;
-  margin: 8px 0 16px;
-  box-shadow: 0 3px 14px #00000008;
-}
-.pi-phone-connections .pi-connect-row { display: flex; align-items: center; gap: 12px; }
-.pi-phone-connections .pi-connect-row > div { flex: 1; min-width: 0; }
-.pi-phone-connections strong { font-size: 16px; font-weight: 600; }
-.pi-phone-connections small,
-.pi-phone-connections p {
-  display: block;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--pi-secondary);
-}
-.pi-phone-connections p { margin: 10px 5px; }
-.pi-phone-connections h2 { margin: 22px 6px 10px; font-size: 17px; }
-.pi-phone-connections ol { margin: 12px 0 6px; padding-left: 22px; }
-.pi-phone-connections li { margin-bottom: 9px; font-size: 14px; line-height: 1.6; }
-.pi-phone-connections li::marker { color: var(--pi-secondary); }
-.pi-connect-icon {
-  display: grid;
-  gap: 4px;
-  flex: none;
-  width: 44px;
-  height: 44px;
-  padding: 7px;
-  border-radius: 12px;
-  background: var(--pi-canvas);
-  box-shadow: inset 0 0 0 1px var(--pi-line), 0 2px 5px #00000009;
-}
-.pi-connect-icon > span { display: flex; align-items: center; gap: 4px; color: #3484fa; }
-.pi-connect-icon > span:nth-child(2) { color: #f3a424; }
-.pi-connect-icon > span:nth-child(3) { color: #ee6262; }
-.pi-connect-icon > span::before { content: ""; width: 7px; height: 7px; border: 2px solid; border-radius: 50%; box-sizing: border-box; }
-.pi-connect-icon > span::after { content: ""; flex: 1; height: 1px; background: var(--pi-border-strong); }
-.pi-connect-links { display: flex; flex-wrap: wrap; justify-content: space-between; }
-.pi-connect-links:empty { display: none; }
-.pi-phone-connections .pi-connect-card button {
-  min-height: 44px;
-  padding: 0 10px;
-  background: transparent;
-  box-shadow: none;
-  border: none;
-  border-radius: 999px;
-  color: var(--pi-note-link);
-  font-size: 14px;
-  font-weight: 500;
-}
-.pi-phone-connections .pi-connect-card button.pi-connect-primary {
-  background: var(--pi-ink);
-  color: var(--pi-canvas);
-  padding-inline: 18px;
-}
-.pi-phone-connections .pi-connect-card button:active { opacity: .75; }
-.pi-connect-verify { width: 100%; margin-top: 6px; }
-.pi-phone-connections .pi-connect-items { padding-block: 3px; }
-.pi-connect-items > div { display: flex; align-items: center; gap: 12px; padding-block: 14px; overflow-wrap: anywhere; }
-.pi-connect-items > div + div { border-top: 1px solid var(--pi-line); }
-.pi-connect-items svg { display: block; width: 18px; height: 18px; color: var(--pi-secondary); }
-@container (max-width: 350px) {
-  .pi-phone-connections .pi-phone-today-body { padding-inline: 12px; }
-  .pi-phone-connections .pi-connect-card { padding: 12px; }
-  .pi-phone-connections .pi-connect-row { gap: 8px; }
-  .pi-phone-connections .pi-connect-card button.pi-connect-primary { padding-inline: 12px; }
-}

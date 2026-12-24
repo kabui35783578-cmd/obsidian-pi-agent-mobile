@@ -20,7 +20,6 @@ test("legacy desktop pairing survives cloud switching, failure, restart and remo
     const p = new module.exports.default();
     p.app = {secretStorage:{getSecret:k=>values.get(k),setSecret:(k,v)=>values.set(k,v)},
       workspace:{ getLeavesOfType:()=>[] }, saveLocalStorage(){}};
-    p.reminders = {disconnect(){}};
     p.openChat = async () => {};
     p.client.connect = async c => {
       p.client.credential = c;
@@ -429,67 +428,26 @@ test("paired cold start has a credential before view registration and never wait
   await assert.rejects(plugin.onload(), error => error === registered);
 });
 
-test("Make sends no reminder content to Shortcuts and accepts a matching response only once", async () => {
-  const { ReminderBridge, SHORTCUT_NAME, REMINDER_ACTION } = await import("./src/mobile/reminder-bridge.ts");
-  let data;
-  const store = { loadLocalStorage: () => data, saveLocalStorage: (_, value) => { data = value; } };
-  const bridge = new ReminderBridge(store);
-  const vault = "工作 & 个人 + 20%";
-  const request = new URL(bridge.start(vault));
-  assert.equal(request.protocol, "shortcuts:");
-  assert.equal(request.hostname, "x-callback-url");
-  assert.equal(request.pathname, "/run-shortcut");
-  assert.equal(request.searchParams.get("name"), SHORTCUT_NAME);
-  assert.equal(request.searchParams.has("input"), false);
-  assert.equal(bridge.start(vault), undefined);
-  const callback = new URL(request.searchParams.get("x-success"));
-  assert.equal(callback.hostname, REMINDER_ACTION);
-  assert.equal(callback.searchParams.get("vault"), vault);
-  const params = Object.fromEntries(callback.searchParams);
-  assert.equal(bridge.receive({ ...params, nonce: "wrong", result: "OBOT" }), false);
-  assert.equal(bridge.waiting, true);
-  assert.equal(bridge.receive({ ...params, result: "OBOT\r\n拿快递 & 买咖啡\n<script>\n" }), true);
-  assert.deepEqual(bridge.titles, ["拿快递 & 买咖啡", "<script>"]);
-  assert.ok(bridge.verified);
-  assert.equal(bridge.receive({ ...params, result: "OBOT" }), false);
-  assert.doesNotMatch(JSON.stringify(data), /咖啡|script/);
-  const restored = new ReminderBridge(store);
-  assert.ok(restored.verified);
-  assert.equal(restored.titles, undefined);
-  restored.disconnect();
-  assert.equal(data, null);
-  bridge.dispose();
-});
-
-test("Make handles invalid results, cancellation, timeouts and unlink during a request", async () => {
-  const { ReminderBridge, reminderTitles } = await import("./src/mobile/reminder-bridge.ts");
-  assert.equal(reminderTitles(""), undefined);
-  assert.equal(reminderTitles("OBOT\n" + "x\n".repeat(21)), undefined);
-  assert.equal(reminderTitles("x".repeat(13000)), undefined);
-  assert.deepEqual(reminderTitles("OBOT\n"), []);
-  let saved;
-  const store = { loadLocalStorage: () => saved, saveLocalStorage: (_, v) => { saved = structuredClone(v); } };
-  const bridge = new ReminderBridge(store);
-  for (const status of ["cancel", "error", "success"]) {
-    const url = new URL(bridge.start("vault"));
-    const params = new URL(url.searchParams.get("x-" + status)).searchParams;
-    assert.equal(params.get("status"), status);
-    bridge.receive(Object.fromEntries(params));
-    assert.equal(bridge.verified, 0);
-    assert.equal(bridge.waiting, false);
-    assert.ok(bridge.message);
+test("both connection modes share the two-tab navigation without the Shortcuts bridge", async () => {
+  assert.doesNotMatch(bundle, /pi-agent-reminders|Obot提醒事项|pi-phone-connections/);
+  for (const target of ["desktop", "cloud"]) {
+    const view = await createMobileView();
+    const labels = [];
+    const calls = [];
+    const element = () => ({
+      append() {}, setAttribute() {},
+      createEl: element,
+      createSpan({text}) { labels.push(text); },
+      addEventListener(type, callback) { this[type] = callback; },
+    });
+    view.plugin = {target};
+    view.today = {close: () => calls.push("chat"), open: () => calls.push("tasks")};
+    const {chat, tasks} = view.createNavigation({
+      createEl: element, ownerDocument: {createElementNS:element},
+    });
+    assert.deepEqual(labels, ["Chat", "Tasks"]);
+    if (target === "desktop") tasks.click();
+    chat.click();
+    assert.deepEqual(calls, target === "desktop" ? ["tasks", "chat"] : ["chat"]);
   }
-  bridge.start("vault");
-  const nonce = saved.pending.nonce;
-  bridge.disconnect();
-  assert.equal(bridge.receive({ nonce, status: "success", result: "OBOT\nx" }), false);
-  saved = { pending: { nonce, expires: Date.now() - 1 } };
-  const expired = new ReminderBridge(store);
-  assert.equal(expired.waiting, false);
-  bridge.start("vault");
-  bridge.dispose();
-  const restored = new ReminderBridge(store);
-  assert.equal(restored.receive({ nonce: saved.pending.nonce, status: "success", result: "OBOT" }), true);
-  assert.deepEqual(restored.titles, []);
-  restored.dispose();
 });

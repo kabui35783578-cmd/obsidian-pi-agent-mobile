@@ -45,7 +45,6 @@ import type {
 } from "../shared/chat-interaction.ts";
 import { errorText } from "../shared/types.ts";
 import { renderAssistantModel } from "./assistant-model.ts";
-import { PhoneConnections } from "./connections-view.ts";
 import { PhoneToday } from "./today-view.ts";
 import type { AgentPermissions } from "../shared/permissions.ts";
 import type {
@@ -192,8 +191,6 @@ export class MobileChatView extends ItemView {
   private markdownCache: MarkdownCache;
   private avatars: PhoneAvatars;
   private today?: PhoneToday;
-  private connections?: PhoneConnections;
-  get connectionsOpen() { return Boolean(this.connections?.isOpen); }
   private artifacts?: PhoneArtifactView;
   private artifactActivity = new Map<string, Map<string, MobileArtifactActivity>>();
   private liveArtifactCards?: HTMLElement;
@@ -417,8 +414,6 @@ export class MobileChatView extends ItemView {
     this.closed = true;
     this.artifacts?.dispose();
     this.artifacts = undefined;
-    this.connections?.close(false);
-    this.connections = undefined;
     this.today?.dispose();
     this.today = undefined;
     this.slashMenu?.close();
@@ -2130,15 +2125,15 @@ export class MobileChatView extends ItemView {
       });
       return button;
     };
-    const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => { this.connections?.close(false); this.today?.close(false); });
+    const chat = tab("Chat", "M12 22H2l2.5-4A10 10 0 1 1 12 22Z", () => { this.today?.close(false); });
     chat.setAttribute("aria-current", "page");
-    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => { if (this.plugin.target === "cloud") { new Notice("云端任务请在聊天里询问总管"); return; } this.connections?.close(false); this.today?.open(); });
-    const make = tab("Make", "M9 7V4q0-2 2-2l9 1q2 .2 1.8 2.2l-1.2 10q-.2 2-2.2 1.8l-4-.5M4 7.5l7-.7q2-.2 2.2 1.8l1 10q.2 2-1.8 2.2l-7 .7q-2 .2-2.2-1.8l-1-10Q2 7.7 4 7.5Z", () => {
-      if (this.connectionsOpen) return;
-      this.today?.close(false);
-      this.connections?.open();
+    const tasks = tab("Tasks", "M2 6l2.5 2.5L10 2M15 6h7M15 17h7M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z", () => {
+      if (this.plugin.target === "cloud") {
+        new Notice("云端任务请在聊天里询问总管");
+        return;
+      }
+      this.today?.open();
     });
-    this.connections = new PhoneConnections(root, this.app, this.plugin.reminders, { chat, make });
     return { chat, tasks };
   }
 
@@ -2146,7 +2141,6 @@ export class MobileChatView extends ItemView {
     this.slashMenu?.close();
     this.homeSlash?.close();
     if(home)for(const view of this.delegationViews.values())view.closeDetail(true);
-    this.connections?.close(false);
     this.homeMode = home;
     if (!home) {
       this.contactFeedback?.reset();
@@ -2192,7 +2186,6 @@ export class MobileChatView extends ItemView {
       this.closeSettings();
       return;
     }
-    if (this.connectionsOpen) { this.connections?.close(); return; }
     if (this.today?.navigateBack()) return;
     const menu = document.querySelector<HTMLElement>(".menu");
     if (menu) {

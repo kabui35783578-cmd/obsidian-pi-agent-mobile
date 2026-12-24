@@ -9,7 +9,6 @@ import {
   Platform,
   type WorkspaceLeaf,
 } from "obsidian";
-import { ReminderBridge, REMINDER_ACTION } from "./reminder-bridge.ts";
 import { PhoneSheet } from "./sheet.ts";
 import { MobileClient } from "./client.ts";
 import { MobileChatView, MOBILE_VIEW } from "./view.ts";
@@ -39,7 +38,6 @@ export default class MobilePlugin extends Plugin {
       );
     return response.json;
   });
-  reminders!: ReminderBridge;
   lastNote?: TFile;
   autoOpen() {
     return this.app.loadLocalStorage(AUTO_OPEN_KEY) === true;
@@ -75,7 +73,6 @@ export default class MobilePlugin extends Plugin {
     // Read the local pairing synchronously before Obsidian can restore the view.
     // The network handshake runs independently of view creation.
     void this.restore().catch((error) => new Notice(String(error)));
-    this.reminders = new ReminderBridge(this.app);
     this.registerView(MOBILE_VIEW, (leaf) => new MobileChatView(leaf, this));
     this.register(installSwipeNavigation(
       window,
@@ -111,16 +108,6 @@ export default class MobilePlugin extends Plugin {
       this.app.workspace.on("layout-change", () => this.syncMobileChrome()),
     );
     this.register(() => document.body.classList.remove("pi-phone-active"));
-    this.register(() => this.reminders.dispose());
-    this.registerObsidianProtocolHandler(REMINDER_ACTION, (params) => {
-      if (!Platform.isIosApp) return;
-      const { nonce, status, result } = params;
-      if (this.reminders.receive({ nonce, status, result }) &&
-          !this.app.workspace.getLeavesOfType(MOBILE_VIEW).some(leaf =>
-            leaf.view instanceof MobileChatView && leaf.view.connectionsOpen)) {
-        new Notice("请回到 Obot 的 Make 查看提醒事项连接结果");
-      }
-    });
     this.registerObsidianProtocolHandler("pi-agent-pair", (params) => {
       if (params.code) new PairPhoneModal(this, params.code).open();
     });
@@ -202,7 +189,6 @@ export default class MobilePlugin extends Plugin {
       if (previous) savePairing(storage, previous, this.target, false);
       const credential = await get();
       if (previous !== this.client.credential) throw Error("连接已变化");
-      this.reminders.disconnect();
       if (previous && this.client.description?.agents)
         saveContacts(this.app, previous, this.client.description.agents);
       for (const leaf of this.app.workspace.getLeavesOfType(MOBILE_VIEW)) leaf.detach();
@@ -238,7 +224,6 @@ export default class MobilePlugin extends Plugin {
   }
   forget() {
     if (this.switching) return;
-    this.reminders.disconnect();
     saveContacts(this.app, this.client.credential);
     this.client.close();
     removePairing(this.app.secretStorage, this.target);
